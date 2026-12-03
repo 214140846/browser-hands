@@ -40,3 +40,22 @@ describe('install --uninstall', () => {
     expect(existsSync(join(dir, `${real.HOST_NAME}.json`))).toBe(false)
   })
 })
+
+describe('install 缺省目录缺失', () => {
+  test('表里没有该浏览器时退出并提示 --dir，不写任何文件', () => {
+    const exit = process.exit
+    const err = console.error
+    let code: number | undefined
+    let message = ''
+    process.exit = ((c?: number) => { code = c; throw new Error('exit') }) as typeof process.exit
+    console.error = (m: string) => { message = m }
+    try {
+      expect(() => main(['--browser', 'chromium', '--uninstall'])).toThrow('exit')
+    } finally {
+      process.exit = exit
+      console.error = err
+    }
+    expect(code).toBe(1)
+    expect(message).toContain('--dir')
+  })
+})
