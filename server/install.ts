@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import manifest from '../extension/manifest.json'
 import { HOST_NAME, borrowedHostDir, nativeHostDirs } from './paths'
+import { platform } from 'node:os'
 
 const self = fileURLToPath(import.meta.url)
 const root = resolve(dirname(self), '..')
@@ -46,6 +47,10 @@ export function main(args: string[]) {
   const opt = (n: string) => args[args.indexOf(n) + 1]
   const browser = args.includes('--browser') ? opt('--browser') : 'chrome'
   const dir = args.includes('--dir') ? opt('--dir') : nativeHostDirs[browser]
+  if (!dir) {
+    console.error(`No default native host directory for browser '${browser}' on ${platform()}; pass --dir explicitly (like install.sh does on Linux).`)
+    process.exit(1)
+  }
   const owner = args.includes('--dir') ? undefined : borrowedHostDir[browser]
   if (args.includes('--uninstall') && owner) {
     console.log(`Kept ${join(dir, `${HOST_NAME}.json`)}: ${browser} shares this manifest with ${owner}, which may still use it.`)
