@@ -29,3 +29,7 @@ Batch or repetitive work is far cheaper as one injected `javascript_tool` script
 - Scripts may read data and make repetitive in-page edits. When setting values, dispatch `input` / `change` events so the page's framework registers them, then spot-check the result.
 - Never let a script click final submit, pay, send, delete or other irreversible controls; do that last step with the normal tools so the halting rules apply.
 - One-off exploration or a short flow of a few steps: skip scripting and use the normal tools.
+
+## 5. WEBMCP PAGE TOOLS (PREFERRED WHEN AVAILABLE)
+- When `navigate` or `read_page` reports `[WebMCP]` tools available on the page, call `webmcp_list` to inspect their schemas and prefer `webmcp_call` over manually clicking or typing through the DOM.
+- WebMCP tools without `readOnlyHint: true` (especially mutations, submissions, payments, sends, or deletes) remain subject to the strict halting conditions in Section 3—confirm with the user before invoking irreversible operations unless explicitly pre-authorized.
