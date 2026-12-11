@@ -101,9 +101,9 @@
 
 | 情形 | 结果 |
 |---|---|
-| `method` 为 `session_closed` | 结束该会话的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
+| `method` 为 `session_closed` | 要求非空字符串 `sessionId`（否则 reject `invalid_params`）；结束该会话的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
 | 方法名不在第 7 节表中 | reject `unknown_method`；不开会话 |
-| 没有 `sessionId` | 只用 `params` 直接执行该方法并返回它的结果；不登记会话、不准入、不挂指示器、不起守卫，也不受 Stop 标记影响。这条路径只用于 `connect_request`、`connect_cancel`、`hello`，其他方法在无会话时的行为不约束 |
+| 没有 `sessionId` | 仅当方法属于无会话白名单（`connect_request`、`connect_cancel`、`hello`）时，只用 `params` 直接执行该方法并返回它的结果（不登记会话、不准入、不挂指示器、不起守卫，也不受 Stop 标记影响）；其他任何方法无 `sessionId` 一律 reject `invalid_params`，禁止绕过会话与标签组准入 |
 | 该会话被标了 Stop（第 5 节），且方法不是 `jev_task_release` 或 `batch_end` | reject `stoppedError()`；不调用 `beginCall`，方法不执行 |
 | 其余（有会话号） | 4.2 |
 

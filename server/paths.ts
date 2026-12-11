@@ -10,8 +10,15 @@ export function socketDir() {
   return process.env.JEV_SOCKET_DIR || join(homedir(), '.thundermcp', 'sock')
 }
 
-export const nativeHostDirs: Record<string, string> = {
-  chrome: join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts'),
-  chromium: join(homedir(), 'Library/Application Support/Chromium/NativeMessagingHosts'),
-  'chrome-for-testing': join(homedir(), 'Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts'),
-}
+export const nativeHostDirs: Record<string, string> =
+  process.platform === 'linux'
+    ? {
+        chrome: join(homedir(), '.config/google-chrome/NativeMessagingHosts'),
+        chromium: join(homedir(), '.config/chromium/NativeMessagingHosts'),
+        'chrome-for-testing': join(homedir(), '.config/google-chrome-for-testing/NativeMessagingHosts'),
+      }
+    : {
+        chrome: join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts'),
+        chromium: join(homedir(), 'Library/Application Support/Chromium/NativeMessagingHosts'),
+        'chrome-for-testing': join(homedir(), 'Library/Application Support/Google/Chrome for Testing/NativeMessagingHosts'),
+      }

@@ -16,13 +16,15 @@ export function extensionId(): string {
   return [...hex].map((c) => 'abcdefghijklmnop'[parseInt(c, 16)]).join('')
 }
 
+const shQuote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`
+
 export function writeHostManifest(targetDir: string): string {
   mkdirSync(targetDir, { recursive: true })
   const gen = bundled ? dirname(self) : join(root, '.generated')
   mkdirSync(gen, { recursive: true })
   const launcher = join(gen, 'host.sh')
-  const target = bundled ? `"${self}" host` : `"${join(root, 'server/host.ts')}"`
-  writeFileSync(launcher, `#!/bin/sh\nexec "${process.execPath}" ${target}\n`)
+  const target = bundled ? `${shQuote(self)} host` : shQuote(join(root, 'server/host.ts'))
+  writeFileSync(launcher, `#!/bin/sh\nexec ${shQuote(process.execPath)} ${target}\n`)
   chmodSync(launcher, 0o755)
   const file = join(targetDir, `${HOST_NAME}.json`)
   writeFileSync(

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Browser Hands installer (macOS + Linux, POSIX sh).
 #
-#   curl -fsSL https://github.com/214140846/browser-hands/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/IDpeace9527/browser-hands/releases/latest/download/install.sh | sh
 #   sh install.sh [--dry-run] [--browser chrome|chromium|chrome-for-testing] [--dir DIR] [--uninstall]
 #
 # What it does:
@@ -12,11 +12,11 @@
 #   5. prints the remaining manual steps (load the extension, other MCP clients)
 # Safe to re-run.
 
-# --- Placeholders: replace both before publishing a release -----------------
-# Base URL that serves the release assets: thundermcp.mjs and extension.tar.gz
-INSTALL_URL="${THUNDERMCP_INSTALL_URL:-https://github.com/214140846/browser-hands/releases/latest/download}"
+# --- Release URLs ------------------------------------------------------------
+# Base URL that serves the release assets: thundermcp.mjs, extension.tar.gz, and SHA256SUMS
+INSTALL_URL="${THUNDERMCP_INSTALL_URL:-https://github.com/IDpeace9527/browser-hands/releases/latest/download}"
 # Source repository (shown in messages)
-REPO_URL="https://github.com/214140846/browser-hands"
+REPO_URL="https://github.com/IDpeace9527/browser-hands"
 # -----------------------------------------------------------------------------
 
 set -eu
@@ -77,14 +77,18 @@ else
   [ "$NODE_MAJOR" -ge 18 ] 2>/dev/null || die "Node.js 18+ is required (found $("$NODE" -v)). Please upgrade."
 fi
 
-SETUP_ARGS="--browser $BROWSER"
-[ -n "$HOST_DIR" ] && SETUP_ARGS="$SETUP_ARGS --dir $HOST_DIR"
+run_setup() {
+  if [ -n "$HOST_DIR" ]; then
+    run "$NODE" "$DEST/thundermcp.mjs" setup "$@" --browser "$BROWSER" --dir "$HOST_DIR"
+  else
+    run "$NODE" "$DEST/thundermcp.mjs" setup "$@" --browser "$BROWSER"
+  fi
+}
 
 # --- Uninstall ---------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
   if [ -f "$DEST/thundermcp.mjs" ]; then
-    # shellcheck disable=SC2086
-    run "$NODE" "$DEST/thundermcp.mjs" setup --uninstall $SETUP_ARGS
+    run_setup --uninstall
   fi
   if command -v claude >/dev/null 2>&1; then
     if [ "$DRY" = 1 ]; then say "[dry-run] claude mcp remove thundermcp -s user"; else claude mcp remove thundermcp -s user >/dev/null 2>&1 || true; fi
@@ -110,18 +114,33 @@ if [ -n "$SELF_DIR" ] && [ -f "$SELF_DIR/dist/thundermcp.mjs" ] && [ -f "$SELF_D
 else
   command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 || { [ "$DRY" = 1 ] || die "curl or wget is required to download Browser Hands."; }
   command -v tar >/dev/null 2>&1 || { [ "$DRY" = 1 ] || die "tar is required."; }
-  TMP="${TMPDIR:-/tmp}/thundermcp-install.$$"
-  trap 'rm -rf "$TMP"' EXIT INT TERM
   fetch() { # fetch URL OUT
     if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; else wget -q "$1" -O "$2"; fi
   }
+  verify_sha256() { # verify_sha256 FILE SUMS_FILE NAME
+    expected="$(awk -v name="$3" '$2 == name || $2 == "*" name { print $1; exit }' "$2")"
+    [ -n "$expected" ] || die "missing checksum entry for $3 in SHA256SUMS"
+    if command -v sha256sum >/dev/null 2>&1; then
+      actual="$(sha256sum "$1" | awk '{ print $1 }')"
+    elif command -v shasum >/dev/null 2>&1; then
+      actual="$(shasum -a 256 "$1" | awk '{ print $1 }')"
+    else
+      die "sha256sum or shasum is required to verify downloaded release assets."
+    fi
+    [ "$actual" = "$expected" ] || die "checksum mismatch for $3 (expected $expected, got $actual)"
+  }
   if [ "$DRY" = 1 ]; then
+    say "[dry-run] download and verify SHA256SUMS from $INSTALL_URL"
     say "[dry-run] download $INSTALL_URL/thundermcp.mjs -> $DEST/thundermcp.mjs"
     say "[dry-run] download $INSTALL_URL/extension.tar.gz and unpack to $DEST/extension"
   else
-    mkdir -p "$TMP"
+    TMP="$(mktemp -d "${TMPDIR:-/tmp}/thundermcp-install.XXXXXX")"
+    trap 'rm -rf "$TMP"' EXIT INT TERM
+    fetch "$INSTALL_URL/SHA256SUMS" "$TMP/SHA256SUMS" || die "could not download $INSTALL_URL/SHA256SUMS. Refusing unverified remote install; build from source instead: $REPO_URL"
     fetch "$INSTALL_URL/thundermcp.mjs" "$TMP/thundermcp.mjs" || die "could not download $INSTALL_URL/thundermcp.mjs. Check your network, or build from source: $REPO_URL"
     fetch "$INSTALL_URL/extension.tar.gz" "$TMP/extension.tar.gz" || die "could not download $INSTALL_URL/extension.tar.gz"
+    verify_sha256 "$TMP/thundermcp.mjs" "$TMP/SHA256SUMS" "thundermcp.mjs"
+    verify_sha256 "$TMP/extension.tar.gz" "$TMP/SHA256SUMS" "extension.tar.gz"
     mkdir -p "$TMP/ext"
     tar -xzf "$TMP/extension.tar.gz" -C "$TMP/ext" || die "extension archive is corrupt"
     [ -f "$TMP/ext/manifest.json" ] || die "extension archive must contain manifest.json at its top level"
@@ -133,8 +152,7 @@ fi
 
 # --- Native messaging host ---------------------------------------------------
 say "Registering the Chrome native messaging host ($BROWSER)"
-# shellcheck disable=SC2086
-run "$NODE" "$DEST/thundermcp.mjs" setup $SETUP_ARGS
+run_setup
 
 # --- MCP client registration -------------------------------------------------
 if command -v claude >/dev/null 2>&1; then

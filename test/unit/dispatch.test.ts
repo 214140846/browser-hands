@@ -61,10 +61,31 @@ describe('handle：路由', () => {
       expect(e.message).toContain('no_such_thing')
     }
   })
-  test('没有 sessionId：直接执行，不开会话、不准入、不挂指示器、不起守卫', async () => {
+  test('没有 sessionId：白名单方法直接执行，不开会话、不准入、不挂指示器、不起守卫', async () => {
     const r = await H('hello', { tabId: 999 }, undefined)
     expect(r.protocolVersion).toBe(1)
     for (const n of ['beginCall', 'endCall', 'admit', 'trackCall', 'startGuard']) expect(f.named(n)).toHaveLength(0)
+  })
+  test.each([
+    ['javascript_tool', { action: 'javascript_exec', text: '1', tabId: 555 }],
+    ['navigate', { url: 'https://a.test', tabId: 555 }],
+    ['read_console_messages', { tabId: 555 }],
+    ['read_network_requests', { tabId: 555 }],
+    ['tabs_close_mcp', { tabId: 555 }],
+    ['resize_window', { width: 800, height: 600, tabId: 555 }],
+    ['jev_observe', { tabId: 555 }],
+    ['file_upload', { ref: 'ref_1', files: [], tabId: 555 }],
+    ['session_closed', {}],
+  ])('没有 sessionId 时拒绝非白名单方法 %s（防止绕过标签组准入）', async (m, params) => {
+    for (const bad of [undefined, '']) {
+      const e = await caught(H(m, params, bad))
+      expect(e).toBeInstanceOf(Error)
+      expect(e.code).toBe('invalid_params')
+      expect(e.message).toContain(m)
+    }
+    for (const n of ['beginCall', 'admit', 'trackCall', 'startGuard', 'javascriptTool', 'navigate', 'readConsole', 'readNetwork', 'resizeWindow', 'observe', 'fileUpload', 'closeSession']) {
+      expect(f.named(n)).toHaveLength(0)
+    }
   })
   test('有会话：beginCall / endCall / trackCall / done 各一次，结果原样返回', async () => {
     const out = { output: 'x' }

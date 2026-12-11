@@ -1,5 +1,4 @@
-// key 只在 MCP 程序这边：环境变量或 ~/.config/jev-browser/config.json（0600），不进插件。
-// 模型调用层是 Jev 接口，测试里用 JEV_FAKE_MODULE 换成按脚本回答的假 Jev。
+// key 只在 MCP 程序这边：专用环境变量（JEV_*）或 ~/.config/jev-browser/config.json（0600），不进插件。
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -28,9 +27,9 @@ const DEFAULTS: Record<ProviderName, { baseUrl: string; model: string }> = {
   openrouter: { baseUrl: 'https://openrouter.ai/api/v1', model: 'typesafe/jev-1.13' },
   typesafe: { baseUrl: 'https://api.typesafe.ai/v1', model: 'jev-latest' },
 }
-const ENV_KEY: Record<ProviderName, { specific: string; generic: string }> = {
-  openrouter: { specific: 'JEV_OPENROUTER_API_KEY', generic: 'OPENROUTER_API_KEY' },
-  typesafe: { specific: 'JEV_TYPESAFE_API_KEY', generic: 'TYPESAFE_API_KEY' },
+const ENV_KEY: Record<ProviderName, { specific: string }> = {
+  openrouter: { specific: 'JEV_OPENROUTER_API_KEY' },
+  typesafe: { specific: 'JEV_TYPESAFE_API_KEY' },
 }
 const INPUT_PRICE_USD = 0.042 / 1_000_000 // typesafe 不回 cost，按输入 token 估（同 jev-mcp）
 
@@ -72,11 +71,11 @@ const SETTINGS_NAME = '~/.config/jev-browser/config.json or the JEV_*_API_KEY en
 
 export const configPath = () => process.env.JEV_CONFIG_PATH || join(homedir(), '.config', 'jev-browser', 'config.json')
 
-// key 优先级同 jev-mcp：JEV_*_API_KEY 环境变量 > 配置文件 > 通用环境变量（JEV_OPENROUTER_KEY 是 v2 老名字，一并认）
+// key 优先级：专用环境变量 JEV_*_API_KEY > 配置文件（不隐式读取全局 OPENROUTER_API_KEY / TYPESAFE_API_KEY，避免意外外发）
 function resolveKey(file: any, name: ProviderName): string | undefined {
   const e = process.env
   const legacy = name === 'openrouter' ? e.JEV_OPENROUTER_KEY : undefined
-  return e[ENV_KEY[name].specific] || legacy || file?.providers?.[name]?.apiKey || e[ENV_KEY[name].generic] || undefined
+  return e[ENV_KEY[name].specific] || legacy || file?.providers?.[name]?.apiKey || undefined
 }
 
 export function loadSettings(): Settings {
@@ -171,7 +170,7 @@ export function makeProvider(settings: Settings, { fetchImpl = fetch as typeof f
       try {
         res = await fetchImpl(url, {
           method: 'POST',
-          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'X-Title': 'Browser Hands', 'HTTP-Referer': 'https://jevbrowsercontrol.com' },
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'X-Title': 'Browser Hands' },
           body: JSON.stringify(body),
           signal,
         })
@@ -285,19 +284,7 @@ export function makeProvider(settings: Settings, { fetchImpl = fetch as typeof f
   }
 }
 
-// 全进程一个 Jev；JEV_FAKE_MODULE 指向的模块 default 导出 (body) => JevResult，用于测试
-let jev: Jev | undefined
+// 每次现读配置，设置页改了配置马上生效；禁止通过环境变量动态加载任意模块
 export async function getJev(): Promise<Jev> {
-  if (jev) return jev
-  if (process.env.JEV_FAKE_MODULE) {
-    // 模块 default 回答 decide；可选具名导出 text 回答小模型（没有就一律返回 null = 任务里没有这个值）
-    const mod = await import(process.env.JEV_FAKE_MODULE)
-    const fake = mod.default as (body: any) => JevResult | Promise<JevResult>
-    const fakeText = mod.text as ((ctx: any) => TextResult | Promise<TextResult>) | undefined
-    return (jev = {
-      decide: async (body) => ({ model: 'fake-jev', ...(await fake(body)) }),
-      text: async (ctx) => ({ model: 'fake-text', ...((await fakeText?.(ctx)) ?? { text: null }) }),
-    })
-  }
-  return makeProvider(loadSettings()) // 不缓存：设置页改了配置马上生效
+  return makeProvider(loadSettings())
 }

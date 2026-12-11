@@ -138,11 +138,13 @@ test('工具输出超预算被截断，附怎么缩小；预算内的原样返�
 test('只连续单独调可批量工具时提醒 browser_batch；连续点击提醒 jev_task', async () => {
   await open('/btn')
   const one = await tool(client, 'browser_batch', { actions: [{ name: 'computer', input: { action: 'wait', duration: 0.1, tabId: mainTab } }] })
+  expect(one.text).not.toContain('[Browser Hands hint]')
   expect(one.text).not.toContain('system-reminder')
   const a = await tool(client, 'computer', { action: 'wait', duration: 0.1, tabId: mainTab })
   const b = await tool(client, 'computer', { action: 'wait', duration: 0.1, tabId: mainTab })
-  expect(a.text).not.toContain('system-reminder')
-  expect(b.text).toContain('system-reminder')
+  expect(a.text).not.toContain('[Browser Hands hint]')
+  expect(b.text).toContain('[Browser Hands hint]')
+  expect(b.text).not.toContain('system-reminder')
   expect(b.text).toContain('browser_batch')
   const tree = await tool(client, 'read_page', { tabId: mainTab })
   const ref = tree.text.match(/\[(ref_\d+)\]/)![1]

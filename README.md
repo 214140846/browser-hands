@@ -198,7 +198,7 @@ To save you time, here is what Browser Hands does not cover today:
 1. **Install** (the MCP server is a single ~450 KB JS file):
 
    ```bash
-   curl -fsSL https://github.com/214140846/browser-hands/releases/latest/download/install.sh | sh
+   curl -fsSL https://github.com/IDpeace9527/browser-hands/releases/latest/download/install.sh | sh
    ```
 
    Files go to `~/.thundermcp`. Run with `--dry-run` to see what it would do, or `--uninstall` to remove it.

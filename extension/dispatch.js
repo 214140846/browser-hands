@@ -488,14 +488,21 @@ const METHODS = {
 }
 
 // ---------- 入口 ----------
+const SESSIONLESS_METHODS = new Set(['hello', 'connect_request', 'connect_cancel'])
+
 export async function handle(method, params, sessionId) {
   if (method === 'session_closed') {
+    if (typeof sessionId !== 'string' || !sessionId) throw invalid('sessionId is required for "session_closed"')
     dropSessionState(sessionId)
     return closeSession(sessionId)
   }
   if (!Object.hasOwn(METHODS, method)) throw fail('unknown_method', `no handler registered for "${method}"`)
   const [kind, run] = METHODS[method]
-  if (!sessionId) return run(params, undefined, undefined, undefined, undefined)
+  if (!sessionId) {
+    if (!SESSIONLESS_METHODS.has(method)) throw invalid(`sessionId is required for "${method}"`)
+    return run(params, undefined, undefined, undefined, undefined)
+  }
+  if (typeof sessionId !== 'string') throw invalid('sessionId must be a non-empty string')
   if (stoppedSessions.has(sessionId) && method !== 'jev_task_release' && method !== 'batch_end') throw stoppedError()
 
   const s = await beginCall(sessionId)

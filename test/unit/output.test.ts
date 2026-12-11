@@ -196,7 +196,7 @@ describe('isBatchable', () => {
 })
 
 describe('makeHinter', () => {
-  const wrapped = (s: any) => typeof s === 'string' && s.startsWith('<system-reminder>') && s.endsWith('</system-reminder>')
+  const wrapped = (s: any) => typeof s === 'string' && s.startsWith('[Browser Hands hint] ') && !s.includes('<system-reminder>') && !s.includes('</system-reminder>')
   const isBatchHint = (s: any) => wrapped(s) && s.includes('browser_batch') && !s.includes('quick_task')
   const isClickHint = (s: any, n: number) => wrapped(s) && s.includes('quick_task') && s.includes(String(n))
   const click = (action = 'left_click') => ['computer', { action }] as const

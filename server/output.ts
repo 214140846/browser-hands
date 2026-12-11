@@ -77,7 +77,7 @@ export function isBatchable(name: string, input: any): boolean {
 const CLICK_LIMIT = 5
 const SINGLE_LIMIT = 2
 
-const wrap = (s: string) => `<system-reminder>${s}</system-reminder>`
+const wrap = (s: string) => `[Browser Hands hint] ${s}`
 
 export function makeHinter(): { note(name: string, input: any, isError: boolean): string | null } {
   let clicks = 0
