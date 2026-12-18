@@ -1,7 +1,7 @@
 // 方法分发中枢：把 MCP 发来的 (method, params, sessionId) 路由到各工具实现，
 // 并统一处理会话登记、标签准入、操作指示器、Stop 中止与「换站」守卫。
 import { redactUrl, redactTitle } from './redact.js'
-import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, setTask } from './sessions.js'
+import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
 import { CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
@@ -443,6 +443,7 @@ async function computer(params, s, g, signal) {
 // ---------- 其余工具 ----------
 async function tabsContext(params, s) {
   if (typeof params.session_name === 'string') await setTask(s, params.session_name)
+  else if (typeof params.default_name === 'string') await setTask(s, params.default_name, false)
   const tabs = await listTabs(s)
   return {
     availableTabs: tabs.map((t) => {
@@ -455,6 +456,8 @@ async function tabsContext(params, s) {
 }
 
 async function tabsCreate(_params, s) {
+  // 会话的标签已全关（组已消失）：新开的标签就是新组的主标签
+  if (!(await listTabs(s)).length) return { tabId: await reopen(s), title: '', url: 'about:blank' }
   const tab = await chrome.tabs.create({ windowId: s.windowId, active: false, url: 'about:blank' })
   await joinGroup(s, tab.id)
   return { tabId: tab.id, title: '', url: 'about:blank' }
@@ -509,18 +512,23 @@ const METHODS = {
   find_ai: [O, (p) => findAi(p)],
 }
 
+// 会话标签已全关时，这些方法不补空白页（tabs_context_mcp 带 createIfEmpty: true 时除外）
+const LAZY = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'batch_begin', 'batch_end', 'jev_task_release'])
+
 // ---------- 入口 ----------
 export async function handle(method, params, sessionId) {
   if (method === 'session_closed') {
     dropSessionState(sessionId)
     return closeSession(sessionId)
   }
+  if (method === 'tabs_close_group' && sessionId) return closeGroup(sessionId)
   if (!Object.hasOwn(METHODS, method)) throw fail('unknown_method', `no handler registered for "${method}"`)
   const [kind, run] = METHODS[method]
   if (!sessionId) return run(params, undefined, undefined, undefined, undefined)
   if (stoppedSessions.has(sessionId) && method !== 'jev_task_release' && method !== 'batch_end') throw stoppedError()
 
-  const s = await beginCall(sessionId)
+  const lazy = LAZY.has(method) && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
+  const s = await beginCall(sessionId, { lazy })
   try {
     if (params.tabId !== undefined && method !== 'tabs_context_mcp' && method !== 'tabs_create_mcp') await admit(s, params.tabId)
     const tab = kind.tab ? resolveTabId(params, s) : undefined

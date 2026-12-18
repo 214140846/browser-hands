@@ -18,6 +18,7 @@ mock.module('../../server/registry', () => f.modules.registry)
 mock.module('../../server/find-local', () => f.modules.findLocal)
 mock.module('../../server/output', () => f.modules.output)
 mock.module('../../extension/redact.js', () => f.modules.redact)
+mock.module('../../server/session-title', () => f.modules.sessionTitle)
 
 f.captureStdin()
 const mod = await import('../../server/mcp.ts')
@@ -103,6 +104,7 @@ const EXPECT: Record<string, { props: Record<string, any>; required: string[] }>
   tabs_context_mcp: { props: { createIfEmpty: BOOL, session_name: STR }, required: [] },
   tabs_create_mcp: { props: {}, required: [] },
   tabs_close_mcp: { props: { tabId: NUM }, required: ['tabId'] },
+  tabs_close_group: { props: {}, required: [] },
   read_page: { props: { filter: { type: 'string', enum: ['interactive', 'all'] }, tabId: NUM, depth: NUM, ref_id: STR, max_chars: NUM }, required: [] },
   get_page_text: { props: { tabId: NUM, max_chars: NUM }, required: [] },
   computer: {
@@ -169,9 +171,9 @@ const shape = (s: any): any => {
 }
 
 describe('工具清单与 schema', () => {
-  test('恰好 22 个工具，名字一一对应', () => {
+  test('恰好 23 个工具，名字一一对应', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(EXPECT).sort())
-    expect(tools.length).toBe(22)
+    expect(tools.length).toBe(23)
   })
   test('每个工具的 description 是非空字符串', () => {
     for (const t of tools) {
@@ -282,6 +284,44 @@ describe('标签管理', () => {
     expect(S.calls[0]).toMatchObject({ method: 'tabs_create_mcp', params: {} })
     expect(text(r)).toContain('5151')
     expect(hasTabBlock(text(r))).toBe(true)
+  })
+  test('tabs_close_group：发 {}，结果含关掉的标签 id，不附标签块（不再查标签，免得补出空白页）', async () => {
+    const r = await call('tabs_close_group')
+    expect(r.isError).toBe(false)
+    expect(methods()).toEqual(['tabs_close_group'])
+    expect(S.calls[0].params).toEqual({})
+    expect(text(r)).toContain('11, 12')
+    expect(tabJson(text(r))).toBeUndefined()
+  })
+  test('标签块里没有标签：提示先调 tabs_create_mcp；有标签时不提示', async () => {
+    S.tabs = []
+    const r = await call('tabs_context_mcp')
+    expect(tabJson(text(r)).availableTabs).toEqual([])
+    expect(text(r)).toContain('tabs_create_mcp')
+    f.reset()
+    expect(text(await call('tabs_context_mcp'))).not.toContain('tabs_create_mcp')
+  })
+  test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {
+    S.replies.set('tabs_close_group', new Error('unknown_method: no handler registered for "tabs_close_group"'))
+    const r = await call('tabs_close_group')
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^unknown_method/)
+    expect(text(r)).toContain('chrome://extensions')
+  })
+  test('tabs_close_group 不能放进 browser_batch', async () => {
+    const r = await call('browser_batch', { actions: [{ name: 'tabs_close_group', input: {} }] })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^batch_invalid_input/)
+    expect(S.calls).toHaveLength(0)
+  })
+  test('tabs_context_mcp 带 createIfEmpty: true：转发给插件；不带或为 false 不转发', async () => {
+    await call('tabs_context_mcp', { createIfEmpty: true })
+    expect(S.calls[0]).toMatchObject({ method: 'tabs_context_mcp', params: { createIfEmpty: true } })
+    for (const a of [{}, { createIfEmpty: false }]) {
+      f.reset()
+      await call('tabs_context_mcp', a)
+      expect(S.calls.some((c) => c.params?.createIfEmpty !== undefined)).toBe(false)
+    }
   })
   test('tabs_close_mcp：转发 tabId，结果含该 id 与标签块', async () => {
     const r = await call('tabs_close_mcp', { tabId: 12 })
@@ -462,6 +502,17 @@ describe('会话标识', () => {
     f.reset()
     await call('tabs_context_mcp', { session_name: '修登录' })
     expect(new Set(S.calls.map((c) => c.sid))).toEqual(new Set([id]))
+  })
+
+  test('默认名：非空时标签块的查询带 { default_name }，按会话 key 取；为空时发 {}', async () => {
+    S.defaultName = 'Fix login flow'
+    await call('read_page')
+    const q = S.calls.filter((c) => c.method === 'tabs_context_mcp')
+    expect(q.map((c) => c.params)).toEqual([{ default_name: 'Fix login flow' }])
+    expect(S.defaultNameCalls).toEqual([S.calls[0].sid])
+    f.reset()
+    await call('read_page')
+    expect(S.calls.filter((c) => c.method === 'tabs_context_mcp').map((c) => c.params)).toEqual([{}])
   })
 
   test('tabs_context_mcp 带 session_name：多发一次 { session_name } 给插件；不带则不发', async () => {
@@ -934,11 +985,11 @@ describe('插件版本过旧提醒（tabs_context_mcp）', () => {
     S.pluginVersion = '0.1.2'
     const t = text(await call('tabs_context_mcp', {}))
     expect(t).toContain('0.1.2')
-    expect(t).toContain('0.2.4')
+    expect(t).toContain('0.2.5')
     expect(t).toContain('chrome://extensions')
   })
   test('版本相等、更高、缺失：无提醒；其他工具旧版也不提醒', async () => {
-    for (const v of ['0.2.4', '0.10.0', '1.0.0', undefined]) {
+    for (const v of ['0.2.5', '0.10.0', '1.0.0', undefined]) {
       S.pluginVersion = v
       expect(text(await call('tabs_context_mcp', {}))).not.toContain('chrome://extensions')
     }

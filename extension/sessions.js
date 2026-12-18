@@ -5,26 +5,49 @@ import { browserKind } from './browser.js'
 
 const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']
 const IDLE_MS = 20000
+const OWNED_MAX = 100 // 本工具建过的组的登记上限（按最近使用保留）
 
-const sessions = new Map() // sessionId -> {name, groupId, mainTabId, color, windowId, tabIds?, running, timer}；tabIds 只在清单模式有
+const sessions = new Map() // sessionId -> {name, task, taskByAgent, groupId, mainTabId, color, windowId, emptied, tabIds?, running, timer}；tabIds 只在清单模式有
 let nextColor = 0
 let loaded
+// 本工具建过的组：`<标签文字>|<颜色>` -> 最近使用时间。存 storage.local（浏览器重启后还在），孤儿清理只认这里登记过的组
+let owned = {}
 export const sessionClosedHooks = [] // (tabIds, sessionId) => void；调试器模块接在这里解除挂载
 
 function load() {
-  return (loaded ??= chrome.storage.session.get(['sessions', 'nextColor']).then((r) => {
+  return (loaded ??= Promise.all([chrome.storage.session.get(['sessions', 'nextColor']), chrome.storage.local.get('ownedGroups')]).then(([r, l]) => {
     for (const [k, v] of Object.entries(r.sessions ?? {})) sessions.set(k, { ...v, id: k, running: 0, timer: null })
     nextColor = r.nextColor ?? 0
+    owned = l.ownedGroups ?? {}
   }))
 }
 
 function save() {
   const out = {}
   for (const [k, s] of sessions) {
-    out[k] = { name: s.name, task: s.task, groupId: s.groupId, mainTabId: s.mainTabId, color: s.color, windowId: s.windowId }
+    out[k] = { name: s.name, task: s.task, taskByAgent: s.taskByAgent, groupId: s.groupId, mainTabId: s.mainTabId, color: s.color, windowId: s.windowId, emptied: s.emptied }
     if (s.tabIds) out[k].tabIds = s.tabIds
   }
   return chrome.storage.session.set({ sessions: out, nextColor })
+}
+
+// ---------- 本工具建过的组（登记表） ----------
+const ownKey = (label, color) => `${label}|${color}`
+function remember(s) {
+  const k = ownKey(labelOf(s), s.color)
+  if (owned[k] !== undefined && Date.now() - owned[k] < 60000) return
+  owned[k] = Date.now()
+  const keep = Object.entries(owned).sort((a, b) => b[1] - a[1]).slice(0, OWNED_MAX)
+  owned = Object.fromEntries(keep)
+  return chrome.storage.local.set({ ownedGroups: owned }).catch(() => {})
+}
+function forget(s) {
+  const k = ownKey(labelOf(s), s.color)
+  if (!(k in owned)) return
+  // 别的存活会话还在用同样的文字和颜色时保留
+  if ([...sessions.values()].some((x) => x !== s && ownKey(labelOf(x), x.color) === k)) return
+  delete owned[k]
+  return chrome.storage.local.set({ ownedGroups: owned }).catch(() => {})
 }
 
 let queue = Promise.resolve()
@@ -34,7 +57,9 @@ function serial(fn) {
   return p
 }
 
-const titleOf = (s) => `${s.running > 0 ? '⌛' : '✅'} ${s.name}${s.task ? ` · ${s.task}` : ''}`
+const labelOf = (s) => `${s.name}${s.task ? ` · ${s.task}` : ''}`
+const titleOf = (s) => `${s.running > 0 ? '⌛' : '✅'} ${labelOf(s)}`
+const STATUS_RE = /^(?:⌛|✅) (.+)$/su
 
 // 显示名：会话 key 形如 `<客户端>-<8位hex>@<目录名>`，取 @ 后的目录名；没有 @（旧格式）就用整个 key。
 // 与另一个存活会话重名时，后来的加 `·2`、`·3`…（取最小的空位）。
@@ -49,9 +74,12 @@ function uniqueName(base) {
 }
 const cleanTask = (v) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, 40)
 
-// tabs_context_mcp 的 session_name：设为任务名并刷新标签组标题；空串清除
-export function setTask(s, name) {
+// tabs_context_mcp 的 session_name：设为任务名并刷新标签组标题；空串清除。
+// byAgent 为 false 表示 server 给的默认名（会话标题或会话短码）：agent 自己设过任务名后不再被默认名覆盖
+export function setTask(s, name, byAgent = true) {
+  if (!byAgent && s.taskByAgent) return Promise.resolve()
   const task = cleanTask(name)
+  if (byAgent) s.taskByAgent = true
   if (task === (s.task ?? '')) return Promise.resolve()
   s.task = task
   return serial(async () => {
@@ -88,6 +116,7 @@ async function syncGroup(s) {
   if (listed(s) || s.groupId < 0) return
   const g = await chrome.tabGroups.get(s.groupId)
   const title = titleOf(s)
+  await remember(s)
   if (g.title !== title || g.color !== s.color) await chrome.tabGroups.update(s.groupId, { title, color: s.color })
 }
 
@@ -101,7 +130,16 @@ async function aliveTabs(ids) {
   return tabs
 }
 
-async function repairGroup(s) {
+// 会话还没有过标签：一定新建。有过、已全关：lazy 调用保持为空（不补空白页），其他调用再新建
+const keepEmpty = (s, lazy) => lazy && (s.emptied || s.mainTabId >= 0)
+function markEmpty(s) {
+  s.emptied = true
+  s.mainTabId = -1
+  if (listed(s)) s.tabIds = []
+  else s.groupId = -1
+}
+
+async function repairGroup(s, lazy) {
   const main = s.mainTabId >= 0 ? await chrome.tabs.get(s.mainTabId).catch(() => null) : null
   if (main && s.groupId >= 0 && main.groupId === s.groupId) {
     // 正常
@@ -115,18 +153,22 @@ async function repairGroup(s) {
     if (rest.length) {
       s.mainTabId = rest[0].id // 主标签被关但组里还有别的，接着用
       s.windowId = rest[0].windowId
+    } else if (keepEmpty(s, lazy)) {
+      markEmpty(s)
+      return
     } else {
       const t = await chrome.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
       s.mainTabId = t.id
       s.windowId = t.windowId
       s.groupId = await groupTabs({ tabIds: [t.id], createProperties: { windowId: t.windowId } })
+      s.emptied = false
     }
   }
   await syncGroup(s)
 }
 
 // 清单模式：只认 s.tabIds 里还活着的标签；全没了就新开一个空白页当主标签
-async function repairList(s) {
+async function repairList(s, lazy) {
   s.groupId = -1
   const tabs = await aliveTabs([s.mainTabId, ...(s.tabIds ?? [])])
   s.tabIds = tabs.map((t) => t.id)
@@ -136,27 +178,30 @@ async function repairList(s) {
     s.windowId = main.windowId
     return
   }
+  if (keepEmpty(s, lazy)) return markEmpty(s)
   const t = await chrome.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
   s.mainTabId = t.id
   s.windowId = t.windowId
   s.tabIds = [t.id]
+  s.emptied = false
 }
 
-const repair = async (s) => (listed(s) || (await groupsUnusable()) ? repairList(s) : repairGroup(s))
+const repair = async (s, lazy) => (listed(s) || (await groupsUnusable()) ? repairList(s, lazy) : repairGroup(s, lazy))
 
-// 一次调用的开头/结尾：开头保证组存在并标 ⌛，结尾空闲计时后标 ✅
-export async function beginCall(sessionId) {
+// 一次调用的开头/结尾：开头保证组存在并标 ⌛，结尾空闲计时后标 ✅。
+// lazy：会话的标签已全关时不补空白页（tabs_context_mcp 等只看不用标签的调用）
+export async function beginCall(sessionId, { lazy = false } = {}) {
   await load()
   let s = sessions.get(sessionId)
   if (!s) {
-    s = { id: sessionId, name: uniqueName(baseOf(sessionId)), task: '', groupId: -1, mainTabId: -1, color: COLORS[nextColor++ % COLORS.length], windowId: -1, running: 0, timer: null }
+    s = { id: sessionId, name: uniqueName(baseOf(sessionId)), task: '', taskByAgent: false, groupId: -1, mainTabId: -1, color: COLORS[nextColor++ % COLORS.length], windowId: -1, emptied: false, running: 0, timer: null }
     sessions.set(sessionId, s)
   }
   s.running++
   clearTimeout(s.timer)
   try {
     await serial(async () => {
-      await repair(s)
+      await repair(s, lazy)
       await save()
     })
   } catch (e) {
@@ -176,7 +221,17 @@ export function endCall(s) {
 
 export async function listTabs(s) {
   if (listed(s)) return aliveTabs(s.tabIds)
+  if (s.groupId < 0) return [] // 组已关：不能按 groupId -1 查（那是所有无组标签）
   return chrome.tabs.query({ groupId: s.groupId })
+}
+
+// 会话的标签已全关时（tabs_create_mcp 用）：照首次调用的规则新开主标签和组，返回主标签 id
+export function reopen(s) {
+  return serial(async () => {
+    await repair(s, false)
+    await save()
+    return s.mainTabId
+  })
 }
 
 export function joinGroup(s, tabId) {
@@ -193,7 +248,7 @@ export async function admit(s, tabId) {
     if (s.tabIds.includes(tabId) && (await chrome.tabs.get(tabId).catch(() => null))) return
   } else {
     const t = await chrome.tabs.get(tabId).catch(() => null)
-    if (t && t.groupId === s.groupId) return
+    if (t && s.groupId >= 0 && t.groupId === s.groupId) return
   }
   const ids = (await listTabs(s)).map((x) => x.id)
   throw Object.assign(new Error(`Tab ${tabId} is not in this session's tab group. Usable tabIds: [${ids.join(', ')}]`), { code: 'tab_outside_group' })
@@ -201,28 +256,76 @@ export async function admit(s, tabId) {
 
 export const resolveTabId = (params, s) => params.tabId ?? s.mainTabId
 
+const sessionTabs = async (s) =>
+  listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? chrome.tabs.query({ groupId: s.groupId }).catch(() => []) : []
+
+// 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
+// 窗口关了在 Windows / Linux 上可能让整个浏览器退出
+async function closeTabs(tabs) {
+  const byWindow = new Map()
+  for (const t of tabs) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
+  for (const [windowId, ids] of byWindow) {
+    const all = await chrome.tabs.query({ windowId }).catch(() => [])
+    if (all.length && all.every((t) => ids.includes(t.id))) await chrome.tabs.create({ windowId, active: true }).catch(() => {})
+  }
+  await Promise.all(tabs.map((t) => Promise.resolve(chrome.tabs.remove(t.id)).catch(() => {})))
+  return tabs.map((t) => t.id)
+}
+
+// 关掉会话的整个标签组（tabs_close_group）：会话还在，之后要用标签的调用会新开一个组
+export async function closeGroup(sessionId) {
+  await load()
+  const s = sessions.get(sessionId)
+  if (!s) return { closedTabIds: [] }
+  return serial(async () => {
+    const ids = await closeTabs(await sessionTabs(s))
+    await forget(s)
+    markEmpty(s)
+    await save()
+    return { closedTabIds: ids }
+  })
+}
+
+// MCP 断开（host 发 session_closed）：先跑各模块的收尾钩子（解除调试器等），再关掉会话的全部标签，组随之消失
 export async function closeSession(sessionId) {
   await load()
   const s = sessions.get(sessionId)
   if (!s) return {}
   clearTimeout(s.timer)
   s.running = 0
-  sessions.delete(sessionId)
-  await serial(async () => {
-    await syncGroup(s).catch(() => {}) // 组已被关就算了
-    await save()
-  })
-  const ids = listed(s)
-    ? (await aliveTabs(s.tabIds)).map((t) => t.id)
-    : s.groupId >= 0
-      ? (await chrome.tabs.query({ groupId: s.groupId }).catch(() => [])).map((t) => t.id)
-      : []
+  const tabs = await sessionTabs(s)
+  const ids = tabs.map((t) => t.id)
   for (const h of sessionClosedHooks) {
     try {
       await h(ids, sessionId)
     } catch {}
   }
+  await serial(async () => {
+    sessions.delete(sessionId)
+    await closeTabs(tabs)
+    await forget(s)
+    await save()
+  })
   return {}
+}
+
+// 启动时清理孤儿组：标题是「⌛/✅ + 登记过的文字」、颜色也对得上、又不属于任何存活会话的组，关掉它的标签。
+// 用户自己的组不在登记表里，不会被碰；Arc 不支持标签组，跳过。返回关掉的组数
+export async function sweepOrphans() {
+  await load()
+  if (await groupsUnusable()) return 0
+  return serial(async () => {
+    const live = new Set([...sessions.values()].map((s) => s.groupId).filter((g) => g >= 0))
+    let closed = 0
+    for (const g of await chrome.tabGroups.query({})) {
+      if (live.has(g.id)) continue
+      const m = STATUS_RE.exec(g.title ?? '')
+      if (!m || owned[ownKey(m[1], g.color)] === undefined) continue
+      await closeTabs(await chrome.tabs.query({ groupId: g.id }).catch(() => []))
+      closed++
+    }
+    return closed
+  })
 }
 
 // 状态小窗用：当前所有会话和各自占的标签
@@ -230,7 +333,7 @@ export async function listSessions() {
   await load()
   return Promise.all(
     [...sessions].map(async ([id, s]) => {
-      const tabs = listed(s) ? await aliveTabs(s.tabIds) : s.groupId >= 0 ? await chrome.tabs.query({ groupId: s.groupId }).catch(() => []) : []
+      const tabs = await sessionTabs(s)
       return { id, name: s.name, tabs: tabs.map((t) => ({ tabId: t.id, title: t.title ?? '' })) }
     }),
   )
@@ -274,3 +377,6 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     }
   }
 })
+
+// service worker 每次启动扫一遍孤儿组（扩展重新加载、浏览器重启、host 异常退出后遗留的组）
+sweepOrphans().catch(() => {})
