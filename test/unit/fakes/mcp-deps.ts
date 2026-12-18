@@ -25,7 +25,7 @@ export function makeFakes() {
     // registry
     pickResult: undefined as any,
     pluginProtocol: FAKE_PROTOCOL as number,
-    pluginVersion: '0.2.4' as string | undefined,
+    pluginVersion: '0.2.5' as string | undefined,
     refreshCount: 0,
     refreshInfoCount: 0,
     onlineList: [{ info: { profileId: 'p1' } }] as any[],
@@ -44,6 +44,9 @@ export function makeFakes() {
     hintCalls: [] as { method: string; params: any; isError: boolean }[],
     hintImpl: (() => '') as Fn,
     truncCalls: [] as string[],
+    // session-title
+    defaultName: '' as string,
+    defaultNameCalls: [] as string[],
     // 进程
     stdinCloseCbs: [] as Fn[],
   }
@@ -52,6 +55,7 @@ export function makeFakes() {
     if (method === 'tabs_context_mcp') return { availableTabs: state.tabs, tabGroupId: 7, initialTabId: 11 }
     if (method === 'tabs_create_mcp') return { tabId: 5151 }
     if (method === 'tabs_close_mcp') return { tabId: params?.tabId }
+    if (method === 'tabs_close_group') return { closedTabIds: [11, 12] }
     if (method === 'read_page') return { pageContent: 'PAGE-TREE', viewport: { width: 1280, height: 720 }, tabId: 4711 }
     if (method === 'get_page_text') return { title: 'Doc title', url: 'https://doc.test/x', source: 'article', text: 'BODY-TEXT', tabId: 4711 }
     if (method === 'computer') return { output: 'computer-out', tabId: 4711 }
@@ -119,6 +123,9 @@ export function makeFakes() {
         return t.length > 5000 ? `${t.slice(0, 5000)}<<CUT>>` : t
       },
     },
+    sessionTitle: {
+      makeDefaultName: () => (key: string) => (state.defaultNameCalls.push(key), state.defaultName),
+    },
     // 带可识别标记：sanitizeText 把 SECRET 换成 [S]；escapeJson 把 < 换成 <
     redact: {
       sanitizeText: (t: string) => String(t).replaceAll('SECRET', '[S]'),
@@ -147,7 +154,7 @@ export function makeFakes() {
     ]
     state.pickResult = undefined
     state.pluginProtocol = FAKE_PROTOCOL
-    state.pluginVersion = '0.2.3'
+    state.pluginVersion = '0.2.4'
     state.refreshCount = 0
     state.refreshInfoCount = 0
     state.onlineList = [{ info: { profileId: 'p1' } }]
@@ -164,6 +171,8 @@ export function makeFakes() {
     state.hintCalls.length = 0
     state.hintImpl = () => ''
     state.truncCalls.length = 0
+    state.defaultName = ''
+    state.defaultNameCalls.length = 0
   }
 
   return { state, conn, clientSide, modules, captureStdin, restoreStdin, reset }

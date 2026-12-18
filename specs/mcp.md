@@ -12,11 +12,11 @@
 |---|---|
 | 创建 MCP 服务器 | 对客户端报告的服务器名为 `thundermcp`；版本号自定 |
 | 服务器说明（instructions） | 取自同目录的说明文本文件，整份下发；文件开头若有一行 HTML 注释（`<!-- ... -->` 独占首行），该行不下发。下发的说明为非空字符串，且不以 `<!--` 开头。内容自定 |
-| 注册工具 | 恰好 22 个，见第 3 节 |
+| 注册工具 | 恰好 23 个，见第 3 节 |
 | 连上标准输入输出传输 | 导入时同步等待连接完成（顶层 await）；用的是 SDK 的标准输入输出服务器传输 |
 | 监听标准输入关闭 | 对 `process.stdin` 挂一个 `close` 监听：触发时以退出码 0 结束进程（父进程退出后不留孤儿进程） |
 
-不启动计时器，不读取环境变量（`switch_browser` 调用时才读，见第 9 节）。
+不启动计时器，不读取环境变量（`switch_browser` 调用时才读，见第 9 节；默认名在附标签块时才读，见 `./session-title`）。
 
 可观察的跨调用行为：会话标识在整个进程内跨调用不变（5.2）；批内各项不附标签块，批结束后独立调用恢复附标签块（第 8 节）。
 
@@ -37,6 +37,7 @@
 | `./find-local` | `parseTree` | `(pageContent: string) => rows` | 把无障碍树文本解析成行 |
 | `./find-local` | `findLocal` | `(rows, query: string) => candidates` | 本地关键词打分，返回候选（`ref`、`role`、`label`、`p`），不调任何模型 |
 | `./find-local` | `formatFind` | `(candidates) => { ok: true, text: string } \| { ok: false, error: string }` | 把候选格式化成给客户端看的文字，或给出找不到的原因 |
+| `./session-title` | `makeDefaultName` | `() => (sessionKey: string) => string` | 导入时调用一次得到取默认名的函数；每次附标签块时用会话标识调用它，得到标签组的默认任务名（空串表示没有）。规则见 `specs/session-title.md` |
 | `./output` | `makeHinter` | `() => { note(method: string, params: unknown, isError: boolean): string \| undefined }` | 返回「附加提醒」文字；空串 / `undefined` 表示无提醒 |
 | `./output` | `truncateOutput` | `(text: string) => string` | 把过长文字截到输出预算内 |
 | `../extension/redact.js` | `escapeJson` | `(text: string) => string` | 把 JSON 文本转成可安全放进文字的形式 |
@@ -49,7 +50,8 @@
 
 | 插件方法 | 本模块发的参数 | 插件返回 |
 |---|---|---|
-| `tabs_context_mcp` | `{}`；客户端给了 `session_name` 时，先多发一次 `{ session_name }`（插件据此设任务名） | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
+| `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name` 或 `createIfEmpty: true` 时，先多发一次只含这两个键中给了的那些（`{ session_name?, createIfEmpty?: true }`）；`createIfEmpty` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
+| `tabs_close_group` | `{}` | `{ closedTabIds: number[] }` |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
 | `tabs_close_mcp` | `{ tabId }` | `{ tabId: number }` |
 | `read_page` | 客户端给的参数原样 | `{ pageContent: string, viewport: { width: number, height: number }, tabId: number, webmcpHint?: string }` |
@@ -63,13 +65,14 @@
 
 ## 3. 工具与参数（冻结）
 
-恰好 22 个工具。下表「必填」之外的参数都可选。类型写 JSON Schema 语义；数组长度、数值范围是 schema 的一部分，越界调用必须被拒（见 5.1）。**每个工具必须有非空字符串的 description；每个参数的 description 自定，可有可无。**
+恰好 23 个工具。下表「必填」之外的参数都可选。类型写 JSON Schema 语义；数组长度、数值范围是 schema 的一部分，越界调用必须被拒（见 5.1）。**每个工具必须有非空字符串的 description；每个参数的 description 自定，可有可无。**
 
 | 工具 | 参数（类型；约束） | 必填 |
 |---|---|---|
 | `tabs_context_mcp` | `createIfEmpty`: boolean；`session_name`: string（任务名，显示在标签组标题） | 无 |
 | `tabs_create_mcp` | 无参数 | 无 |
 | `tabs_close_mcp` | `tabId`: number | `tabId` |
+| `tabs_close_group` | 无参数 | 无 |
 | `read_page` | `filter`: 字符串枚举 `interactive` \| `all`；`tabId`: number；`depth`: number；`ref_id`: string；`max_chars`: number | 无 |
 | `get_page_text` | `tabId`: number；`max_chars`: number | 无 |
 | `computer` | `action`: 枚举 `left_click` `right_click` `type` `screenshot` `wait` `scroll` `key` `left_click_drag` `double_click` `triple_click` `zoom` `scroll_to` `hover`；`coordinate`: number[]，长度恰为 2；`text`: string；`duration`: number，0 ≤ 值 ≤ 30；`scroll_direction`: 枚举 `up` `down` `left` `right`；`scroll_amount`: number，1 ≤ 值 ≤ 30；`start_coordinate`: number[]，长度恰为 2；`region`: number[]，长度恰为 4；`scale`: number（无范围约束）；`repeat`: number，1 ≤ 值 ≤ 100；`ref`: string；`modifiers`: string；`tabId`: number | `action`、`tabId` |
@@ -100,7 +103,7 @@
 
 | 类别 | 工具 | 处理 |
 |---|---|---|
-| 标签管理 | `tabs_context_mcp` `tabs_create_mcp` `tabs_close_mcp` | 6.1 |
+| 标签管理 | `tabs_context_mcp` `tabs_create_mcp` `tabs_close_mcp` `tabs_close_group` | 6.1 |
 | 读页面 | `read_page` `get_page_text` | 6.2 |
 | 带 `output` 的动作 | `computer`（可带图）、`form_input` `navigate` `javascript_tool` `resize_window` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 6.3 |
 | 本地查找 | `find` | 7 |
@@ -176,6 +179,7 @@
 - 另有可读的标签清单，每个标签的 `tabId`、标题、网址都出现；
 - 标题与网址进入文字前经 `escapeJson` 处理（含 `<` 等字符的标题在结果里不得以原样出现，具体转成什么由 `escapeJson` 决定）；
 - 若该工具有「执行所在标签」（插件返回了 `tabId`），文中也要出现该 `tabId`；
+- `availableTabs` 为空（会话的标签已全关）时，文中多一句提示：组里没有标签，要用标签先调 `tabs_create_mcp`；文案自定，需含 `tabs_create_mcp`；
 - 具体排版、项目符号、标题行文案**自定**。
 
 标签块出现在工具自身输出**之后**。
@@ -184,9 +188,10 @@
 
 | 工具 | 插件调用 | 结果文字 |
 |---|---|---|
-| `tabs_context_mcp` | `tabs_context_mcp`，参数为 `{}`（`createIfEmpty` 是否转发不约束）；给了 `session_name` 时另有一次 `{ session_name }` 调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
+| `tabs_context_mcp` | 给了 `session_name` 或 `createIfEmpty: true` 时先发一次 `{ session_name?, createIfEmpty?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
 | `tabs_create_mcp` | `tabs_create_mcp`，`{}` | 说明新建了标签并含新标签 id（十进制），后接标签块 |
 | `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块 |
+| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
 
 ### 6.2 读页面
 
@@ -232,7 +237,7 @@
 |---|---|
 | `actions` 为空数组 | 错误码 `batch_invalid_input` |
 | 某项 `name` 是 `browser_batch`（嵌套） | 错误码 `batch_invalid_input` |
-| 某项 `name` 不在 8.1 的名单里（包括 `list_connected_browsers`、`select_browser`、`switch_browser`、任何未知名） | 错误码 `batch_invalid_input` |
+| 某项 `name` 不在 8.1 的名单里（包括 `tabs_close_group`、`list_connected_browsers`、`select_browser`、`switch_browser`、任何未知名） | 错误码 `batch_invalid_input` |
 | 某项 `input` 不是对象 / 缺 `name` 或 `input` / `actions` 不是数组 | 被 schema 拒绝（见 3.1），形态不约束 |
 
 多项同时不合法时报哪一项不约束。校验全部在执行任何一项之前完成。注意：选浏览器（5.1）先于这些校验，没有在线浏览器时报的是选浏览器的错。
@@ -291,7 +296,7 @@
 
 ## 11. 不约束 / 保留项
 
-1. `tabs_context_mcp` 的 `createIfEmpty` 是否转发：不约束。
+1. （已删除：`createIfEmpty: true` 现在必须转发，它决定插件在会话标签已全关时是否新开主标签，见 `specs/dispatch.md` 4.2。）
 2. 会话标识只在第一次成功选到浏览器的调用里确定；没选到浏览器的调用不确定它（保留）。
 3. `batch_begin` 失败时是否发 `batch_end`：不约束。
 4. `output` 非字符串时的呈现：不约束。

@@ -33,8 +33,10 @@
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定本次操作哪个标签（调用方给了 `tabId` 用它，否则用会话主标签） |
 | `./sessions.js` | `listTabs` | `(s: Session) => Promise<Tab[]>` | 本会话标签组里的标签，元素形如 `chrome.tabs.Tab`（本模块读 `id`、`title`、`url`、`pendingUrl`，均可能缺） |
 | `./sessions.js` | `joinGroup` | `(s: Session, tabId: number) => Promise<void>` | 把新开的标签并入会话标签组 |
-| `./sessions.js` | `setTask` | `(s: Session, name: string) => Promise<void>` | `tabs_context_mcp` 的参数带字符串 `session_name` 时调用（不带不调），设任务名并刷新标签组标题 |
+| `./sessions.js` | `setTask` | `(s: Session, name: string, byAgent?: boolean) => Promise<void>` | `tabs_context_mcp` 的参数带字符串 `session_name`（或只带 `default_name`，此时 `byAgent` 为 `false`）时调用，设任务名并刷新标签组标题 |
 | `./sessions.js` | `closeSession` | `(sessionId: string) => Promise<object>` | 清理会话；其结果就是 `session_closed` 的结果 |
+| `./sessions.js` | `closeGroup` | `(sessionId: string) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
+| `./sessions.js` | `reopen` | `(s) => Promise<number>` | 会话标签已全关时新开主标签（和组），返回主标签 id |
 | `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）。`stage` 只用于报错文字 |
 | `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
 | `./indicator.js` | `pointIndicator` | `(tabId: number, x: number, y: number, waitMs?: number) => Promise<void>`，永不 reject | 在标签里画「光标要去的位置」；`waitMs` 为等光标走到的上限（动作调用传 `CURSOR_WAIT_MS`） |
@@ -107,6 +109,7 @@
 | 情形 | 结果 |
 |---|---|
 | `method` 为 `session_closed` | 结束该会话的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
+| `method` 为 `tabs_close_group`，且有会话号 | 返回 `closeGroup(sessionId)` 的结果；不调用 `beginCall`（否则会先补出一个空白页），不受 Stop 标记影响。没有会话号时按下一行报 `unknown_method` |
 | 方法名不在第 7 节表中 | reject `unknown_method`；不开会话 |
 | 没有 `sessionId` | 只用 `params` 直接执行该方法并返回它的结果；不登记会话、不准入、不挂指示器、不起守卫，也不受 Stop 标记影响。这条路径只用于 `connect_request`、`connect_cancel`、`hello`，其他方法在无会话时的行为不约束 |
 | 该会话被标了 Stop（第 5 节），且方法不是 `jev_task_release` 或 `batch_end` | reject `stoppedError()`；不调用 `beginCall`，方法不执行 |
@@ -116,7 +119,7 @@
 
 | 阶段 | 要求 |
 |---|---|
-| 登记 | `beginCall(sessionId)` 恰好一次，得到会话对象 `s`。它失败 → 错误原样透传；此时不调用 `endCall`、不调用 `trackCall` |
+| 登记 | `beginCall(sessionId, { lazy })` 恰好一次，得到会话对象 `s`。`lazy` 为真当且仅当方法是 `tabs_context_mcp`（且 `params.createIfEmpty !== true`）、`tabs_create_mcp`、`tabs_close_mcp`、`batch_begin`、`batch_end`、`jev_task_release` 之一（见 `specs/sessions.md` 第 5 节）。它失败 → 错误原样透传；此时不调用 `endCall`、不调用 `trackCall` |
 | 准入 | `params.tabId` 不是 `undefined`（`0` 也算给了）且方法不是 `tabs_context_mcp` / `tabs_create_mcp` → `admit(s, params.tabId)`。失败 → 错误原样透传，方法不执行，不调用 `trackCall`，`endCall` 仍恰好一次 |
 | 指示器 | `trackCall(sessionId, tab)`：见第 7 节「指示器」列。`tab` = `resolveTabId(params, s)` 或 `undefined` |
 | 守卫 | 第 7 节「守卫」列为是的方法：用 `resolveTabId(params, s)` 起一个守卫，交给方法实现（方法实现的第三个实参）。不守卫的方法，第三个实参为 `undefined` |
@@ -205,7 +208,7 @@
 
 ## 7. 方法一览
 
-按「是否显示指示器、是否起守卫」分三类（「标签」= `resolveTabId(params, s)`；「无」= 给 `trackCall` 的标签参数为 `undefined`）。只有下列方法名可被识别，其余按 4.1 节报 `unknown_method`（`session_closed` 另见 4.1）。
+按「是否显示指示器、是否起守卫」分三类（「标签」= `resolveTabId(params, s)`；「无」= 给 `trackCall` 的标签参数为 `undefined`）。只有下列方法名可被识别，其余按 4.1 节报 `unknown_method`（`session_closed`、`tabs_close_group` 不在表中，由 4.1 节单独处理）。
 
 | 类别 | 指示器 | 守卫 | 方法 |
 |---|---|---|---|
@@ -333,8 +336,8 @@
 
 | 方法 | 行为 |
 |---|---|
-| `tabs_context_mcp` | `listTabs(s)` 得到标签数组，返回 `{ availableTabs, tabGroupId: s.groupId, initialTabId: s.mainTabId }`。`availableTabs` 与原数组同序，每项 `{ tabId: 标签 id, title: redactTitle(标题, 地址), url: redactUrl(地址) }`；其中「地址」见下表；标题缺省按 `''`；`redactTitle` 的第二个参数是未脱敏的地址。 |
-| `tabs_create_mcp` | 在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入 |
+| `tabs_context_mcp` | 先处理任务名：`params.session_name` 是字符串 → `setTask(s, session_name)`；否则 `params.default_name` 是字符串 → `setTask(s, default_name, false)`；都不是则不调用。再 `listTabs(s)` 得到标签数组，返回 `{ availableTabs, tabGroupId: s.groupId, initialTabId: s.mainTabId }`。`availableTabs` 与原数组同序，每项 `{ tabId: 标签 id, title: redactTitle(标题, 地址), url: redactUrl(地址) }`；其中「地址」见下表；标题缺省按 `''`；`redactTitle` 的第二个参数是未脱敏的地址。 |
+| `tabs_create_mcp` | `listTabs(s)` 为空（会话标签已全关）→ `reopen(s)`，返回 `{ tabId: reopen 的结果, title: '', url: 'about:blank' }`，不再另开标签。否则在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入 |
 | `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
 | `navigate` | `navigate(tabId, params, signal)`（`params` 内容原样交给它）；成功后 `recordAction(s, tabId, 'navigate', params, 结果)` 并等它完成；返回 `{ tabId, ...结果 }`，若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具则另附非空字符串 `webmcpHint`（探测异常静默忽略）。失败：错误透传，不记帧 |
 | `jev_observe` | `observe(tabId, { max: params.max }, signal)`——对象里只有 `max` 这一个键，`params.max` 没给就是 `undefined`（不代为填缺省）；结果**原样**返回，不加 `tabId` |
