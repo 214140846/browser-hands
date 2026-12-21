@@ -72,6 +72,7 @@ describe('handle：路由', () => {
     const r = await H('navigate', { url: 'a' })
     expect(r).toEqual({ tabId: 100, output: 'x' })
     expect(f.named('beginCall').map((e) => e.args[0])).toEqual([SID])
+    expect(first('beginCall').args[1]).toEqual({ lazy: false })
     expect(f.named('endCall')).toHaveLength(1)
     expect(first('endCall').args[0]).toBe(sess())
     expect(f.named('trackCall')).toHaveLength(1)
@@ -242,6 +243,43 @@ describe('jev_task_guard / jev_task_release', () => {
     await caught(g)
     await H('jev_task_release', { taskId: 'other' })
     expect(await H('navigate', {})).toMatchObject({ tabId: 100 })
+  })
+})
+
+describe('beginCall 的 lazy 参数', () => {
+  test.each([
+    ['tabs_context_mcp', {}, true],
+    ['tabs_context_mcp', { createIfEmpty: true }, false],
+    ['tabs_context_mcp', { createIfEmpty: false }, true],
+    ['tabs_create_mcp', {}, true],
+    ['tabs_close_mcp', { tabId: 101 }, true],
+    ['batch_begin', {}, true],
+    ['batch_end', {}, true],
+    ['read_page', {}, false],
+    ['navigate', { url: 'a' }, false],
+    ['read_console_messages', {}, false],
+  ] as [string, any, boolean][])('%s %j → lazy %s', async (m, p, lazy) => {
+    f.state.tabs = [{ id: 100 }]
+    await H(m, p).catch(() => {})
+    expect(first('beginCall').args[1]).toEqual({ lazy })
+  })
+})
+
+describe('tabs_close_group', () => {
+  test('返回 closeGroup 的结果；不开会话', async () => {
+    expect(await H('tabs_close_group', {})).toEqual({ closedGroupFake: SID })
+    expect(first('closeGroup').args[0]).toBe(SID)
+    expect(f.named('beginCall')).toHaveLength(0)
+  })
+  test('会话被 Stop 后也能关组', async () => {
+    const g = H('jev_task_guard', { taskId: 'z' })
+    await tick()
+    f.state.calls[0].stop()
+    await caught(g)
+    expect(await H('tabs_close_group', {})).toEqual({ closedGroupFake: SID })
+  })
+  test('没有会话号：unknown_method', async () => {
+    expect((await caught(H('tabs_close_group', {}, undefined))).code).toBe('unknown_method')
   })
 })
 
@@ -458,7 +496,22 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
     await H('tabs_context_mcp', { session_name: '修登录' })
     expect(first('setTask').args).toEqual([sess(), '修登录'])
   })
+  test('default_name：按默认名设任务名（byAgent 为 false）；同时给了 session_name 以它为准', async () => {
+    await H('tabs_context_mcp', { default_name: 'Fix login' })
+    expect(first('setTask').args).toEqual([sess(), 'Fix login', false])
+    f.reset()
+    await H('tabs_context_mcp', { default_name: 'Fix login', session_name: '修登录' })
+    expect(f.named('setTask').map((e) => e.args)).toEqual([[sess(), '修登录']])
+  })
+  test('会话的标签已全关：tabs_create_mcp 走 reopen，返回新主标签', async () => {
+    f.state.tabs = []
+    const r = await H('tabs_create_mcp', {})
+    expect(first('reopen').args[0]).toBe(sess())
+    expect(f.named('tabs.create')).toHaveLength(0)
+    expect(r).toEqual({ tabId: 555, title: '', url: 'about:blank' })
+  })
   test('新建：在会话窗口里后台开空白页并入组', async () => {
+    f.state.tabs = [{ id: 100 }]
     const r = await H('tabs_create_mcp', {})
     expect(first('tabs.create').args[0]).toEqual({ windowId: 8, active: false, url: 'about:blank' })
     expect(first('joinGroup').args).toEqual([sess(), 777])

@@ -1,6 +1,6 @@
 # sessions 模块规格
 
-负责：会话 ↔ 标签的归属。每个 MCP 会话有一个主标签和一组「本会话的标签」；工具只能操作本会话的标签。所有建组 / 入组动作排进一个串行队列。
+负责：会话 ↔ 标签的归属。每个 MCP 会话有一个主标签和一组「本会话的标签」；工具只能操作本会话的标签。所有建组 / 入组 / 关组动作排进一个串行队列。会话结束时关掉它的组，启动时清理遗留的孤儿组。
 
 ## 1. 两种模式
 
@@ -17,14 +17,18 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 
 | 导出 | 参数 | 返回 |
 |---|---|---|
-| `beginCall` | `sessionId: string` | `Promise<session>`：保证主标签存在（组模式还保证组存在） |
 | `endCall` | `session` | `void` |
 | `listTabs` | `session` | `Promise<Tab[]>`：本会话的标签 |
 | `joinGroup` | `session, tabId: number` | `Promise<unknown>`：组模式入组；清单模式记进 `tabIds` |
 | `admit` | `session, tabId: number` | `Promise<void>`：不属于本会话时 reject，`code: 'tab_outside_group'` |
 | `tracksTabIds` | `session` | `boolean`：是否清单模式 |
-| `setTask` | `session, name: string` | `Promise<void>`：设任务名并刷新标题 |
-| `resolveTabId`、`closeSession`、`listSessions`、`sessionClosedHooks` | 不变 | 不变 |
+| `beginCall` | `sessionId: string, { lazy?: boolean }` | `Promise<session>`：保证主标签存在（组模式还保证组存在）；`lazy` 时例外见第 5 节 |
+| `setTask` | `session, name: string, byAgent = true` | 见第 4 节「默认名」 |
+| `reopen` | `session` | `Promise<number>`：会话标签已全关时，按首次调用的规则新开主标签（组模式同时建组），返回主标签 id |
+| `closeGroup` | `sessionId: string` | `Promise<{ closedTabIds: number[] }>`：关掉会话的全部标签，会话保留（第 6 节） |
+| `closeSession` | `sessionId: string` | `Promise<{}>`：MCP 断开时调用，跑收尾钩子后关掉会话的全部标签（第 6 节） |
+| `sweepOrphans` | 无 | `Promise<number>`：清理孤儿组，返回关掉的组数（第 7 节） |
+| `resolveTabId`、`listSessions`、`sessionClosedHooks` | 不变 | 不变 |
 
 ## 3. 清单模式行为
 
@@ -38,7 +42,7 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 | 会话里的标签打开了新标签（`openerTabId` 在 `tabIds` 里） | 新标签自动并入 |
 | 清单里的标签被关 | 从 `tabIds` 划掉 |
 | 主标签被关、清单里还有别的 | 改用清单里第一个还开着的 |
-| 清单里全关了 | 再开一个 `about:blank` 当主标签 |
+| 清单里全关了 | 按第 5 节：非 lazy 调用再开一个 `about:blank` 当主标签；lazy 调用保持为空 |
 
 ## 4. 标签组显示名（组模式的标题）
 
@@ -51,5 +55,43 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 | 重名 | 只在新会话创建时判断：已有存活会话显示名相同，后来的加 `·2`、`·3`…（取最小的空位）；会话关闭后名字释放。选这个而不是随机后缀，是因为短、可读、无需存额外状态 |
 | 任务名 | `setTask(session, name)`，来自 `tabs_context_mcp` 的 `session_name`；空白合并、首尾去空、最长 40 字；空串清除；变更后立即刷新标题并存盘 |
 | 用户手改组名 | 仍按原有逻辑改回 `titleOf` 的结果（含任务名） |
+| 默认名 | `setTask(s, name, false)`，来自 `tabs_context_mcp` 的 `default_name`（server 给的 Claude Code 会话标题或会话短码，见 `specs/session-title.md`）。agent 用 `session_name` 设过任务名后（`taskByAgent` 为真，存盘），默认名一律忽略；没设过时默认名照常更新任务名，规则同上 |
 
 清单模式没有标签组，显示名 / 任务名只记在会话里（状态小窗用 `name`）。
+
+## 5. 空组规则：关掉最后一个标签后不补空白页
+
+会话的标签全关了（agent 用 `tabs_close_mcp` 关掉最后一个、用户手动关、或 `tabs_close_group`），Chrome 会自动删掉空组。之后：
+
+| 情形 | 结果 |
+|---|---|
+| 全新会话的第一次 `beginCall`（不论 `lazy`） | 照旧新开 `about:blank` 主标签并建组 |
+| 会话有过标签、已全关，`beginCall(id, { lazy: true })` | 不新开标签：`mainTabId = -1`，组模式 `groupId = -1`，清单模式 `tabIds = []`，`emptied = true`（存盘）。`listTabs` 返回 `[]` |
+| 同上，`beginCall(id)`（非 lazy） | 新开 `about:blank` 主标签并建新组，`emptied = false` |
+| 组模式 `groupId < 0` 时 `listTabs` / `admit` | `listTabs` 返回 `[]`，不按 `groupId: -1` 查（那是用户所有无组标签）；`admit` 一律拒绝 `tab_outside_group` |
+
+哪些调用是 lazy 由 dispatch 决定（`specs/dispatch.md` 4.2）：只看标签、不需要标签的调用（`tabs_context_mcp` 等）。这样 agent 关掉最后一个标签后，server 附标签块时发的 `tabs_context_mcp` 不会再补出空白页留住分组；会话仍存活，下一次需要标签的调用会新开一个组。
+
+## 6. 关组与会话结束
+
+| 导出 | 时机 | 行为 |
+|---|---|---|
+| `closeSession(id)` | MCP 断开（host 发 `session_closed`） | 先用会话当前的标签 id 跑 `sessionClosedHooks`（此时标签还在），再在串行队列里删掉会话、关掉它的全部标签（组模式：组里的标签；清单模式：`tabIds` 里还开着的），撤销登记（第 7 节），存盘。会话不存在时返回 `{}`，什么都不做 |
+| `closeGroup(id)` | agent 调 `tabs_close_group` | 在串行队列里关掉会话的全部标签，撤销登记，按第 5 节置为空会话（会话保留），存盘；返回 `{ closedTabIds }`。会话不存在时返回 `{ closedTabIds: [] }`。不跑 `sessionClosedHooks` |
+
+关标签时保住窗口：某个窗口里的标签会被全部关掉时，先在该窗口开一个普通新标签页（`chrome.tabs.create({ windowId, active: true })`，不入组），再关。原因：窗口关掉在 Windows / Linux 上可能让整个浏览器退出。单个标签关失败（已被关）忽略。
+
+## 7. 孤儿组清理
+
+孤儿组 = 本工具建过、但已没有存活会话的组。来源：扩展重新加载（`storage.session` 清空）、浏览器重启（组被恢复但 id 变了）、host 异常退出（没发 `session_closed`）。
+
+| 项 | 规则 |
+|---|---|
+| 登记表 | `chrome.storage.local` 的 `ownedGroups`：键 `<标签文字>|<颜色>`（标签文字 = 标题去掉 `⌛ ` / `✅ ` 前缀），值为最近使用时间。组模式每次 `syncGroup` 时登记（同一键 60 秒内不重复写），最多保留最近 100 条 |
+| 撤销登记 | `closeSession` / `closeGroup` 时删掉该会话当前的键；另一个存活会话的标签文字和颜色完全相同时保留 |
+| 判定孤儿 | 组 id 不属于任何存活会话，且标题形如 `⌛ <文字>` 或 `✅ <文字>`，且 `<文字>|<颜色>` 在登记表里。三条都满足才算 |
+| 处理 | 关掉孤儿组里的全部标签（同第 6 节保住窗口的规则）；不跑 `sessionClosedHooks` |
+| 时机 | 模块导入时（service worker 每次启动）跑一次 `sweepOrphans()`，排进串行队列 |
+| Arc / 没有 `chrome.tabGroups` | 直接返回 0，不调用任何 `chrome.tabGroups` 接口 |
+
+不用标题前缀正则单独判定：别的工具（如 Claude in Chrome）或用户自己的组也可能以 `⌛` / `✅` 开头。登记表只记本扩展自己建过的组，用户的组不会被碰。代价：浏览器重启后 Chrome 恢复组晚于 service worker 启动时，这次扫不到，下次 service worker 启动再清。

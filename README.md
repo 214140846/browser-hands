@@ -283,16 +283,17 @@ graph TD
 
 ## Tools
 
-26 tools in total.
+27 tools in total.
 
 **Same names and arguments as Claude in Chrome (16):**
 `tabs_context_mcp`, `tabs_create_mcp`, `tabs_close_mcp`, `read_page`, `get_page_text`, `find`, `computer`, `form_input`, `navigate`, `resize_window`, `javascript_tool`, `read_console_messages`, `read_network_requests`, `file_upload`, `upload_image`, `gif_creator`
 
-**Browser Hands additions (10):**
+**Browser Hands additions (11):**
 
 | Tool | What it does |
 |---|---|
 | `browser_batch` | Run several simple actions in one call. |
+| `tabs_close_group` | Close the session's whole tab group when the work is done. |
 | `webmcp_list`, `webmcp_call` | Discover and invoke WebMCP tools exposed by the current page across all frames (works with or without Chrome's experimental WebMCP flag), with automatic secret redaction and multi-frame routing. |
 | `list_connected_browsers`, `select_browser`, `switch_browser` | See every connected Chrome profile (name and email) and choose which one to drive. |
 
@@ -358,7 +359,7 @@ No. The agent drives Chrome through the Browser Hands extension, not through Pla
 It can take a screenshot of a tab it controls (`computer` → `screenshot`). It cannot see other apps or your desktop.
 
 **Can several agents use the same Chrome at the same time?**
-Yes. Each agent session gets its own tab group and can only act on tabs inside it. In our test, 3 agents ran the same flow at once with 0 actions on the wrong tab (see [Benchmarks](#benchmarks)).
+Yes. Each agent session gets its own tab group and can only act on tabs inside it. The group is titled with the project folder and, for Claude Code, the session title (other clients get a short session code), so you can tell the groups apart. When the agent's MCP session ends, its tab group closes. Groups left over from a crash, an extension reload or a browser restart close the next time the extension starts; groups you made yourself are never touched. In our test, 3 agents ran the same flow at once with 0 actions on the wrong tab (see [Benchmarks](#benchmarks)).
 
 **Is it safe to let an agent control my Chrome?**
 Treat it like giving a person your unlocked laptop: the agent can do what you can do in the pages it opens. Browser Hands limits the risk in these ways:

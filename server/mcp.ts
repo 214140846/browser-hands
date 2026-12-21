@@ -13,6 +13,7 @@ import { makeHinter, truncateOutput } from './output'
 import RAW_INSTRUCTIONS from './instructions.md' with { type: 'text' }
 import { PROTOCOL_VERSION } from './paths'
 import { describe, online, pick, refresh, refreshInfo, select, switchBrowser } from './registry'
+import { makeDefaultName } from './session-title'
 
 // Server instructions: bundled from instructions.md at build time (first-line HTML comment stripped)
 const INSTRUCTIONS = RAW_INSTRUCTIONS
@@ -32,14 +33,19 @@ const plug = (c: Ctx, method: string, params: unknown = {}) => c.conn.call(metho
 const asText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v))
 const json = (v: unknown) => JSON.stringify(v)
 
+// agent 没传 session_name 时标签组用的默认名（Claude Code 会话标题，拿不到用会话短码）；插件只在 agent 没设过任务名时采用
+const defaultName = makeDefaultName()
+
 // 标签块：一行可 JSON.parse 的 JSON + 可读清单
 async function tabBlock(c: Ctx, exec?: number): Promise<string> {
-  const r = await plug(c, 'tabs_context_mcp', {})
+  const name = defaultName(c.sid)
+  const r = await plug(c, 'tabs_context_mcp', name ? { default_name: name } : {})
   const tabs: any[] = r?.availableTabs ?? []
   const lines = ['[Tab context]']
   if (exec !== undefined) lines.push(`Executed in tabId: ${exec}`)
   lines.push('Available tabs:')
   for (const t of tabs) lines.push(`- tabId ${t.tabId}: ${escapeJson(String(t.title ?? ''))} (${escapeJson(String(t.url ?? ''))})`)
+  if (!tabs.length) lines.push('  (none: your tab group is closed. Call tabs_create_mcp to open a tab before using tools that need one.)')
   lines.push(escapeJson(json({ availableTabs: tabs, tabGroupId: r?.tabGroupId, initialTabId: r?.initialTabId })))
   return lines.join('\n')
 }
@@ -85,8 +91,23 @@ async function prepareUpload(c: Ctx, a: any) {
 }
 
 const tabsContext: Handler = async (c, a) => {
-  if (typeof a?.session_name === 'string') await plug(c, 'tabs_context_mcp', { session_name: a.session_name })
+  const p: Record<string, unknown> = {}
+  if (typeof a?.session_name === 'string') p.session_name = a.session_name
+  if (a?.createIfEmpty === true) p.createIfEmpty = true
+  if (Object.keys(p).length) await plug(c, 'tabs_context_mcp', p)
   return { text: '', tabs: {} }
+}
+const tabsCloseGroup: Handler = async (c) => {
+  const r = await plug(c, 'tabs_close_group', {}).catch((e) => {
+    if (msgOf(e).startsWith('unknown_method'))
+      throw new Error('unknown_method: the browser extension is too old for tabs_close_group. Reload the extension at chrome://extensions.')
+    throw e
+  })
+  const ids: number[] = Array.isArray(r?.closedTabIds) ? r.closedTabIds : []
+  return {
+    text: `Closed your tab group (${ids.length} tab${ids.length === 1 ? '' : 's'}${ids.length ? `: ${ids.join(', ')}` : ''}). The next tool call that needs a tab opens a new group.`,
+    tabs: false,
+  }
 }
 const tabsCreate: Handler = async (c) => {
   const r = await plug(c, 'tabs_create_mcp', {})
@@ -146,10 +167,15 @@ const DEFS: Record<string, Def> = {
     batch: true,
   },
   tabs_close_mcp: {
-    desc: 'Close one tab from your tab group. Only close tabs you opened yourself.',
+    desc: 'Close one tab from your tab group. Only close tabs you opened yourself. Closing the last tab removes the group; it is not refilled with a blank tab.',
     shape: { tabId: tabId.describe('Tab to close.') },
     run: tabsClose,
     batch: true,
+  },
+  tabs_close_group: {
+    desc: 'Close your whole tab group (every tab in it) when your browser work is done. The group also closes on its own when this MCP session ends. A later tool call that needs a tab opens a new group.',
+    shape: {},
+    run: tabsCloseGroup,
   },
   read_page: {
     desc: 'Return the accessibility tree of a page as text; each element carries a ref id usable by computer and form_input. Start with filter=interactive for controls only; use all when you need the surrounding content. Narrow big pages with ref_id, depth or max_chars.',
@@ -339,7 +365,7 @@ const DEFS: Record<string, Def> = {
 }
 
 // ---------- 服务器与通用流程 ----------
-const SERVER_VERSION = '0.2.4'
+const SERVER_VERSION = '0.2.5'
 const server = new McpServer({ name: 'thundermcp', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
 const hinter = makeHinter()
 let sessionId = ''

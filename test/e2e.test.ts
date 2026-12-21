@@ -16,6 +16,12 @@ const work = mkdtempSync(join(TMP, 'jev-e2e-'))
 const userDataDir = join(work, 'profile')
 const socketDir = join(work, 'sockets')
 const env = { ...process.env, JEV_SOCKET_DIR: socketDir } as Record<string, string>
+delete env.CLAUDE_CODE_SESSION_ID // 测试可能就跑在 Claude Code 里：不读真实会话标题
+// 假的 Claude Code 配置目录：一个带标题的会话记录，给「默认名」用例
+const fakeSid = '1234abcd-0000-4000-8000-000000000000'
+const ccDir = join(work, 'claude-config')
+mkdirSync(join(ccDir, 'projects', '-x-proj'), { recursive: true })
+require('node:fs').writeFileSync(join(ccDir, 'projects', '-x-proj', `${fakeSid}.jsonl`), JSON.stringify({ type: 'ai-title', aiTitle: 'Fix login flow' }) + '\n')
 
 let ctx: BrowserContext
 let site: ReturnType<typeof Bun.serve>
@@ -61,11 +67,13 @@ afterAll(async () => {
 const parse = (r: any) => firstJson(r.content[0].text as string)
 const sw = () => ctx.serviceWorkers()[0]
 const groups = () => sw().evaluate(() => chrome.tabGroups.query({}))
-const newClient = async (name: string) => {
+const newClient = async (name: string, extra: Record<string, string> = {}) => {
   const c = new Client({ name, version: '0' })
-  await c.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'server/mcp.ts')], env }))
+  await c.connect(new StdioClientTransport({ command: process.execPath, args: [join(root, 'server/mcp.ts')], env: { ...env, ...extra } }))
   return c
 }
+const groupOf = async (id: number) => (await groups()).find((g) => g.id === id)
+const tabsIn = (gid: number) => sw().evaluate((g) => chrome.tabs.query({ groupId: g }), gid)
 
 test('tabs_context_mcp 只看到本会话组里的标签', async () => {
   const r: any = await client.callTool({ name: 'tabs_context_mcp', arguments: {} })
@@ -104,30 +112,109 @@ test('两个会话各有组，互相动标签被拒，一个断开另一个照�
   expect(parse({ content: [{ text: made.content[0].text.split('\n\n')[1] }] }).availableTabs.length).toBe(2)
 
   await A.close()
-  await until(async () => (await groups()).find((g) => g.id === ca.tabGroupId)?.title?.startsWith(`✅ ${basename(process.cwd())}`))
-  const left = await sw().evaluate((gid) => chrome.tabs.query({ groupId: gid }), ca.tabGroupId)
-  expect(left.length).toBe(2) // 标签没关
+  // MCP 断开：A 的组连同里面的标签一起关掉
+  await until(async () => !(await groupOf(ca.tabGroupId)))
+  expect(await tabsIn(ca.tabGroupId)).toEqual([])
 
   // B 照跑，组名不带 A 的 ✅ 被误改
   const again: any = await B.callTool({ name: 'tabs_create_mcp', arguments: {} })
   expect(again.isError).toBeFalsy()
   const bnow = (await groups()).find((g) => g.id === cb.tabGroupId)!
   expect(bnow.title).toContain(basename(process.cwd()))
-  expect(bnow.title).not.toBe((await groups()).find((g) => g.id === ca.tabGroupId)?.title)
   await B.close()
+  await until(async () => !(await groupOf(cb.tabGroupId)))
 })
 
-test('组名被用户改掉会改回；组被关后下次重建', async () => {
+test('组名被用户改掉会改回；组被关后只看标签不重建，createIfEmpty 或要用标签的调用才重建', async () => {
   const C = await newClient('C')
   const c1 = parse(await C.callTool({ name: 'tabs_context_mcp', arguments: {} }))
   await sw().evaluate((gid) => chrome.tabGroups.update(gid, { title: 'hacked', color: 'grey' }), c1.tabGroupId)
-  await until(async () => (await groups()).find((g) => g.id === c1.tabGroupId)?.title?.includes(basename(process.cwd())))
+  await until(async () => (await groupOf(c1.tabGroupId))?.title?.includes(basename(process.cwd())))
   await sw().evaluate((t) => chrome.tabs.remove(t), c1.availableTabs[0].tabId)
   const c2 = parse(await C.callTool({ name: 'tabs_context_mcp', arguments: {} }))
-  expect(c2.availableTabs.length).toBe(1)
-  expect(c2.availableTabs[0].tabId).not.toBe(c1.availableTabs[0].tabId)
+  expect(c2.availableTabs).toEqual([])
+  expect(c2.tabGroupId).toBe(-1)
+  const c3 = parse(await C.callTool({ name: 'tabs_context_mcp', arguments: { createIfEmpty: true } }))
+  expect(c3.availableTabs.length).toBe(1)
+  expect(c3.availableTabs[0].tabId).not.toBe(c1.availableTabs[0].tabId)
   await C.close()
 })
+
+test('tabs_close_mcp 关掉最后一个标签：组消失，不补 about:blank；tabs_create_mcp 开出新组', async () => {
+  const D = await newClient('D')
+  const d1 = parse(await D.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  const closed: any = await D.callTool({ name: 'tabs_close_mcp', arguments: { tabId: d1.availableTabs[0].tabId } })
+  expect(closed.isError).toBeFalsy()
+  expect(firstJson(closed.content[0].text).availableTabs).toEqual([])
+  expect(await groupOf(d1.tabGroupId)).toBeUndefined()
+  const made: any = await D.callTool({ name: 'tabs_create_mcp', arguments: {} })
+  expect(made.isError).toBeFalsy()
+  const after = firstJson(made.content[0].text.split('\n\n')[1])
+  expect(after.availableTabs.length).toBe(1)
+  expect(after.tabGroupId).toBeGreaterThan(-1)
+  expect(after.tabGroupId).not.toBe(d1.tabGroupId)
+  await D.close()
+})
+
+test('tabs_close_group：整组关掉，会话还能接着用；默认名取 Claude Code 会话标题', async () => {
+  const E = await newClient('E', { CLAUDE_CODE_SESSION_ID: fakeSid, CLAUDE_CONFIG_DIR: ccDir })
+  const e1 = parse(await E.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  await E.callTool({ name: 'tabs_create_mcp', arguments: {} })
+  expect((await groupOf(e1.tabGroupId))?.title).toMatch(/· Fix login flow$/)
+  const r: any = await E.callTool({ name: 'tabs_close_group', arguments: {} })
+  expect(r.isError).toBeFalsy()
+  expect(r.content[0].text).toContain('2 tabs')
+  await until(async () => !(await groupOf(e1.tabGroupId)))
+  const e2 = parse(await E.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  expect(e2.availableTabs).toEqual([])
+  // 要用标签的调用：先开新组（about:blank 上读不到正文会报错，这里只看组有没有回来）
+  await E.callTool({ name: 'get_page_text', arguments: {} })
+  const e3 = parse(await E.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  expect(e3.availableTabs.length).toBe(1)
+  expect(e3.tabGroupId).not.toBe(e1.tabGroupId)
+  await E.close()
+})
+
+test('service worker 重启且会话表已清空（同扩展重新加载）：清理遗留的本工具组；用户自己的组不动', async () => {
+  const F = await newClient('F')
+  const f1 = parse(await F.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  // 用户自己的组：同样以 ✅ 开头但没登记过，以及普通的组
+  const userGroups = await sw().evaluate(async (port) => {
+    const mk = async (t: string) => {
+      const tab = await chrome.tabs.create({ url: `http://localhost:${port}/user`, active: false })
+      const g = await chrome.tabs.group({ tabIds: [tab.id!] })
+      await chrome.tabGroups.update(g, { title: t, color: 'grey' })
+      return g
+    }
+    return [await mk('✅ my own group'), await mk('Work')]
+  }, site.port)
+  await F.close() // 断开 MCP 会关掉 F 的组
+  await until(async () => !(await groupOf(f1.tabGroupId)))
+  const G = await newClient('G')
+  const g1 = parse(await G.callTool({ name: 'tabs_context_mcp', arguments: {} }))
+  expect(g1.tabGroupId).toBeGreaterThan(-1)
+  // 模拟扩展重新加载 / 浏览器重启：会话表（storage.session）清空，service worker 重启。
+  // Playwright 里 chrome.runtime.reload() 之后扩展回不来，这里改为清会话表后用 CDP 停掉 worker，等它被唤醒
+  await sw().evaluate(() => chrome.storage.session.clear())
+  const page = await ctx.newPage()
+  const cdp = await ctx.newCDPSession(page)
+  const { targetInfos } = await cdp.send('Target.getTargets')
+  const worker = targetInfos.find((t: any) => t.type === 'service_worker' && t.url.startsWith('chrome-extension://'))!
+  await cdp.send('Target.closeTarget', { targetId: worker.targetId })
+  await page.close()
+  await until(async () => {
+    const w = ctx.serviceWorkers()[0]
+    if (!w) return false
+    try {
+      return !(await w.evaluate((gid) => chrome.tabGroups.query({}).then((gs) => gs.some((g) => g.id === gid)), g1.tabGroupId))
+    } catch {
+      return false
+    }
+  }, 45000)
+  const left = await sw().evaluate(() => chrome.tabGroups.query({}))
+  for (const id of userGroups) expect(left.some((g: any) => g.id === id)).toBe(true)
+  await G.close()
+}, 90000)
 
 test('socket 目录 0700、socket 0600', async () => {
   const { statSync } = await import('node:fs')

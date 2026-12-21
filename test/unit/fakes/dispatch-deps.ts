@@ -226,6 +226,8 @@ export function makeFakes() {
     },
     resolveTabId: (p: any, s: any) => p.tabId ?? s.mainTabId,
     closeSession: async (sid: string) => ({ closedFake: sid }),
+    closeGroup: async (sid: string) => ({ closedGroupFake: sid }),
+    reopen: async () => 555,
   })
 
   const reset = () => {
