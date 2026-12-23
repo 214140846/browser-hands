@@ -101,7 +101,7 @@ const STR = { type: 'string' }
 const BOOL = { type: 'boolean' }
 const arr = (n: number) => ({ type: 'array', items: NUM, minItems: n, maxItems: n })
 const EXPECT: Record<string, { props: Record<string, any>; required: string[] }> = {
-  tabs_context_mcp: { props: { createIfEmpty: BOOL, session_name: STR }, required: [] },
+  tabs_context_mcp: { props: { createIfEmpty: BOOL, new_window: BOOL, session_name: STR }, required: [] },
   tabs_create_mcp: { props: {}, required: [] },
   tabs_close_mcp: { props: { tabId: NUM }, required: ['tabId'] },
   tabs_close_group: { props: {}, required: [] },
@@ -322,6 +322,14 @@ describe('标签管理', () => {
       await call('tabs_context_mcp', a)
       expect(S.calls.some((c) => c.params?.createIfEmpty !== undefined)).toBe(false)
     }
+  })
+  test('tabs_context_mcp 带 new_window: true：只在第一次调用里转发，附标签块那次不带', async () => {
+    await call('tabs_context_mcp', { new_window: true })
+    expect(S.calls[0]).toMatchObject({ method: 'tabs_context_mcp', params: { new_window: true } })
+    expect(S.calls.slice(1).some((c) => c.params?.new_window !== undefined)).toBe(false)
+    f.reset()
+    await call('tabs_context_mcp', { new_window: false })
+    expect(S.calls.some((c) => c.params?.new_window !== undefined)).toBe(false)
   })
   test('tabs_close_mcp：转发 tabId，结果含该 id 与标签块', async () => {
     const r = await call('tabs_close_mcp', { tabId: 12 })

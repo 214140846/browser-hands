@@ -354,23 +354,16 @@ describe('beginClickInterception', () => {
     expect(S.scripts).toHaveLength(0)
   })
   test.each([
-    ['窗口正常、有焦点', { winState: 'normal', focused: true }],
-    ['窗口全屏、无焦点', { winState: 'fullscreen', focused: false }],
-  ] as const)('Arc：%s 也拦截 → 凭据', async (_n, o) => {
-    browser = 'arc'
+    ['arc', '窗口正常、有焦点', { winState: 'normal', focused: true }],
+    ['arc', '窗口全屏、无焦点', { winState: 'fullscreen', focused: false }],
+    ['dia', '窗口正常、有焦点', { winState: 'normal', focused: true }],
+    ['dia', '窗口最大化、无焦点', { winState: 'maximized', focused: false }],
+  ] as const)('%s：%s 也拦截 → 凭据', async (kind, _n, o) => {
+    browser = kind
     try {
       const t = f.addTab(o as any)
       expect(await beginClickInterception(t.id)).toMatchObject({ tabId: t.id })
       expect(S.scripts).toHaveLength(1)
-    } finally {
-      browser = 'chrome'
-    }
-  })
-  test('Dia：后台标签里能正常开新标签，和 Chrome 一样不拦截', async () => {
-    browser = 'dia'
-    try {
-      expect(await beginClickInterception(f.addTab({ winState: 'normal', focused: false } as any).id)).toBeNull()
-      expect(S.scripts).toHaveLength(0)
     } finally {
       browser = 'chrome'
     }

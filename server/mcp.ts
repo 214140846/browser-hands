@@ -94,6 +94,7 @@ const tabsContext: Handler = async (c, a) => {
   const p: Record<string, unknown> = {}
   if (typeof a?.session_name === 'string') p.session_name = a.session_name
   if (a?.createIfEmpty === true) p.createIfEmpty = true
+  if (a?.new_window === true) p.new_window = true
   if (Object.keys(p).length) await plug(c, 'tabs_context_mcp', p)
   return { text: '', tabs: {} }
 }
@@ -155,6 +156,7 @@ const DEFS: Record<string, Def> = {
     desc: 'List the tabs in your dedicated tab group (id, title, URL). Call this first in a session and whenever you lose track of which tab is which. Pass createIfEmpty to open a starter tab when the group has none. On your first call also pass session_name, a short task name, so the user can tell which task owns this tab group.',
     shape: {
       createIfEmpty: bool.optional().describe('Create an initial tab if the group is empty.'),
+      new_window: bool.optional().describe('Open the initial tab in a new background window of the selected browser instead of an existing window. Only while the session has no tabs yet. The window closes with the session.'),
       session_name: z.string().optional().describe('Short task name (a few words) shown in the tab group title next to the project name. Set it on your first call.'),
     },
     run: tabsContext,

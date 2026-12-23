@@ -263,6 +263,13 @@ describe('beginCall 的 lazy 参数', () => {
     await H(m, p).catch(() => {})
     expect(first('beginCall').args[1]).toEqual({ lazy })
   })
+  test('tabs_context_mcp 带 new_window: true → 非 lazy，并要求开新窗口；其他方法忽略该参数', async () => {
+    await H('tabs_context_mcp', { new_window: true })
+    expect(first('beginCall').args[1]).toEqual({ lazy: false, newWindow: true })
+    f.state.tabs = [{ id: 100 }]
+    await H('navigate', { url: 'a', new_window: true }).catch(() => {})
+    expect(f.named('beginCall').at(-1)!.args[1]).toEqual({ lazy: false })
+  })
 })
 
 describe('tabs_close_group', () => {
