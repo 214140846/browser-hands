@@ -527,8 +527,9 @@ export async function handle(method, params, sessionId) {
   if (!sessionId) return run(params, undefined, undefined, undefined, undefined)
   if (stoppedSessions.has(sessionId) && method !== 'jev_task_release' && method !== 'batch_end') throw stoppedError()
 
-  const lazy = LAZY.has(method) && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
-  const s = await beginCall(sessionId, { lazy })
+  const newWindow = method === 'tabs_context_mcp' && params.new_window === true
+  const lazy = LAZY.has(method) && !newWindow && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
+  const s = await beginCall(sessionId, newWindow ? { lazy, newWindow } : { lazy })
   try {
     if (params.tabId !== undefined && method !== 'tabs_context_mcp' && method !== 'tabs_create_mcp') await admit(s, params.tabId)
     const tab = kind.tab ? resolveTabId(params, s) : undefined

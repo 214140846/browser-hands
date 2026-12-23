@@ -7,9 +7,17 @@
 | 模式 | 何时 | 「本会话的标签」怎么认 |
 |---|---|---|
 | 组模式 | 浏览器有 `chrome.tabGroups`，且 `browserKind()` 不是 `'arc'` | 会话一个标签组，组里的标签都算 |
-| 清单模式 | 没有 `chrome.tabGroups`，或 `browserKind()` 为 `'arc'` | 会话自己记 `tabIds`，只有清单里还开着的标签算；**不调用任何 `chrome.tabGroups` / `chrome.tabs.group`** |
+| 清单模式 | 没有 `chrome.tabGroups`，或 `browserKind()` 为 `'arc'`，或本会话在 Dia 上分组失败过（见下） | 会话自己记 `tabIds`，只有清单里还开着的标签算；**不调用任何 `chrome.tabGroups` / `chrome.tabs.group`** |
 
-Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式会让整个串行队列卡死。Dia 和 Arc 同一套内核，但 `chrome.tabs.group()` 正常返回（2026-12 在 Dia 1.63 上实测），走组模式。
+Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式会让整个串行队列卡死。
+
+Dia 默认走组模式，但有一种情况会让单个会话转成清单模式。Dia 的一个窗口能在几个 profile 之间切换，每个 profile 各有一份扩展。窗口正显示别的 profile 时，本 profile 的扩展能开标签、能操作标签，唯独 `chrome.tabs.group()` 会 reject（`Tab not found for session ID…`），重试也不行（2026-12 在 Dia 1.63 上实测）。规则：
+
+| 情形（`chrome.tabs.group` reject 之后） | 结果 |
+|---|---|
+| `browserKind()` 为 `'dia'`，且要分组的标签还在 | 会话转成清单模式：`tabIds` = 会话原有的标签 + 这个标签，`groupId = -1`，调用照常成功。界面上的旧组不动，但撤销它的登记（第 7 节），免得被当成孤儿组关掉 |
+| 标签已经不在 | 错误原样抛出 |
+| 其他浏览器 | 错误原样抛出 |
 
 一个会话一旦进入清单模式（有了 `tabIds`）就一直是清单模式。
 
@@ -22,7 +30,7 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 | `joinGroup` | `session, tabId: number` | `Promise<unknown>`：组模式入组；清单模式记进 `tabIds` |
 | `admit` | `session, tabId: number` | `Promise<void>`：不属于本会话时 reject，`code: 'tab_outside_group'` |
 | `tracksTabIds` | `session` | `boolean`：是否清单模式 |
-| `beginCall` | `sessionId: string, { lazy?: boolean }` | `Promise<session>`：保证主标签存在（组模式还保证组存在）；`lazy` 时例外见第 5 节 |
+| `beginCall` | `sessionId: string, { lazy?: boolean, newWindow?: boolean }` | `Promise<session>`：保证主标签存在（组模式还保证组存在）；`lazy` 时例外见第 5 节，`newWindow` 见第 5.1 节 |
 | `setTask` | `session, name: string, byAgent = true` | 见第 4 节「默认名」 |
 | `reopen` | `session` | `Promise<number>`：会话标签已全关时，按首次调用的规则新开主标签（组模式同时建组），返回主标签 id |
 | `closeGroup` | `sessionId: string` | `Promise<{ closedTabIds: number[] }>`：关掉会话的全部标签，会话保留（第 6 节） |
@@ -72,6 +80,15 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 
 哪些调用是 lazy 由 dispatch 决定（`specs/dispatch.md` 4.2）：只看标签、不需要标签的调用（`tabs_context_mcp` 等）。这样 agent 关掉最后一个标签后，server 附标签块时发的 `tabs_context_mcp` 不会再补出空白页留住分组；会话仍存活，下一次需要标签的调用会新开一个组。
 
+### 5.1 独立窗口（`newWindow`）
+
+| 情形 | 结果 |
+|---|---|
+| 会话没有任何标签（全新，或已全关） | `chrome.windows.create({ url: 'about:blank', focused: false })`，用新窗口自带的标签当主标签，不再另开标签；记下 `ownWindowId`（存盘）。组模式照常在新窗口里建组 |
+| 会话还有标签 | reject，`code: 'invalid_params'`，提示先 `tabs_close_group`；不开窗口 |
+
+一个会话只有一个组，一个组只能在一个窗口里，所以不支持把已有标签的会话搬到新窗口。在 Dia 上，新窗口显示的就是本 profile，因此能正常用标签组，不受第 1 节那条限制影响。
+
 ## 6. 关组与会话结束
 
 | 导出 | 时机 | 行为 |
@@ -80,6 +97,8 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 | `closeGroup(id)` | agent 调 `tabs_close_group` | 在串行队列里关掉会话的全部标签，撤销登记，按第 5 节置为空会话（会话保留），存盘；返回 `{ closedTabIds }`。会话不存在时返回 `{ closedTabIds: [] }`。不跑 `sessionClosedHooks` |
 
 关标签时保住窗口：某个窗口里的标签会被全部关掉时，先在该窗口开一个普通新标签页（`chrome.tabs.create({ windowId, active: true })`，不入组），再关。原因：窗口关掉在 Windows / Linux 上可能让整个浏览器退出。单个标签关失败（已被关）忽略。
+
+例外：这个窗口是会话自己开的（`ownWindowId`），且还有别的普通窗口 → 直接 `chrome.windows.remove`，不补标签页。必须关窗口而不是只关标签：Dia 关掉窗口里最后一个标签后会自己补一个新标签页，窗口会留下来。用户在这个窗口里开了自己的标签时，只关会话的标签，窗口留着。
 
 ## 7. 孤儿组清理
 

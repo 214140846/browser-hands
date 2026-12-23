@@ -50,7 +50,7 @@
 
 | 插件方法 | 本模块发的参数 | 插件返回 |
 |---|---|---|
-| `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name` 或 `createIfEmpty: true` 时，先多发一次只含这两个键中给了的那些（`{ session_name?, createIfEmpty?: true }`）；`createIfEmpty` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
+| `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时，先多发一次只含这几个键中给了的那些（`{ session_name?, createIfEmpty?: true, new_window?: true }`）；`createIfEmpty` / `new_window` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
 | `tabs_close_group` | `{}` | `{ closedTabIds: number[] }` |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
 | `tabs_close_mcp` | `{ tabId }` | `{ tabId: number }` |
@@ -69,7 +69,7 @@
 
 | 工具 | 参数（类型；约束） | 必填 |
 |---|---|---|
-| `tabs_context_mcp` | `createIfEmpty`: boolean；`session_name`: string（任务名，显示在标签组标题） | 无 |
+| `tabs_context_mcp` | `createIfEmpty`: boolean；`new_window`: boolean（会话还没有标签时，把首个标签开在新窗口里）；`session_name`: string（任务名，显示在标签组标题） | 无 |
 | `tabs_create_mcp` | 无参数 | 无 |
 | `tabs_close_mcp` | `tabId`: number | `tabId` |
 | `tabs_close_group` | 无参数 | 无 |
@@ -188,7 +188,7 @@
 
 | 工具 | 插件调用 | 结果文字 |
 |---|---|---|
-| `tabs_context_mcp` | 给了 `session_name` 或 `createIfEmpty: true` 时先发一次 `{ session_name?, createIfEmpty?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
+| `tabs_context_mcp` | 给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时先发一次 `{ session_name?, createIfEmpty?: true, new_window?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
 | `tabs_create_mcp` | `tabs_create_mcp`，`{}` | 说明新建了标签并含新标签 id（十进制），后接标签块 |
 | `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块 |
 | `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
