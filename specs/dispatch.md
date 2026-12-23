@@ -119,7 +119,7 @@
 
 | 阶段 | 要求 |
 |---|---|
-| 登记 | `beginCall(sessionId, { lazy })` 恰好一次，得到会话对象 `s`。`lazy` 为真当且仅当方法是 `tabs_context_mcp`（且 `params.createIfEmpty !== true`）、`tabs_create_mcp`、`tabs_close_mcp`、`batch_begin`、`batch_end`、`jev_task_release` 之一（见 `specs/sessions.md` 第 5 节）。它失败 → 错误原样透传；此时不调用 `endCall`、不调用 `trackCall` |
+| 登记 | `beginCall(sessionId, { lazy })` 恰好一次，得到会话对象 `s`。方法是 `tabs_context_mcp` 且 `params.new_window === true` 时，参数为 `{ lazy: false, newWindow: true }`（见 `specs/sessions.md` 5.1）；其他方法忽略 `new_window`。`lazy` 为真当且仅当方法是 `tabs_context_mcp`（且 `params.createIfEmpty !== true`、`params.new_window !== true`）、`tabs_create_mcp`、`tabs_close_mcp`、`batch_begin`、`batch_end`、`jev_task_release` 之一（见 `specs/sessions.md` 第 5 节）。它失败 → 错误原样透传；此时不调用 `endCall`、不调用 `trackCall` |
 | 准入 | `params.tabId` 不是 `undefined`（`0` 也算给了）且方法不是 `tabs_context_mcp` / `tabs_create_mcp` → `admit(s, params.tabId)`。失败 → 错误原样透传，方法不执行，不调用 `trackCall`，`endCall` 仍恰好一次 |
 | 指示器 | `trackCall(sessionId, tab)`：见第 7 节「指示器」列。`tab` = `resolveTabId(params, s)` 或 `undefined` |
 | 守卫 | 第 7 节「守卫」列为是的方法：用 `resolveTabId(params, s)` 起一个守卫，交给方法实现（方法实现的第三个实参）。不守卫的方法，第三个实参为 `undefined` |
