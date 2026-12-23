@@ -4,6 +4,7 @@ import { browserFromPath, launchingBrowser } from '../../server/launcher'
 describe('browserFromPath', () => {
   test.each([
     ['/Applications/Arc.app/Contents/MacOS/Arc', 'arc'],
+    ['/Applications/Dia.app/Contents/MacOS/Dia', 'dia'],
     ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', 'chrome'],
     ['/Users/x/Library/Caches/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-for-testing'],
     ['/Applications/Chromium.app/Contents/MacOS/Chromium', 'chromium'],

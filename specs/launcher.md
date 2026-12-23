@@ -6,7 +6,7 @@
 
 | 导出 | 参数 | 返回 |
 |---|---|---|
-| `browserFromPath` | `path: string` | `'arc' \| 'chrome' \| 'chrome-for-testing' \| 'chromium' \| 'unknown'` |
+| `browserFromPath` | `path: string` | `'arc' \| 'dia' \| 'chrome' \| 'chrome-for-testing' \| 'chromium' \| 'unknown'` |
 | `launchingBrowser` | `ppid?: number`（缺省 `process.ppid`） | 同上 |
 
 ## 2. browserFromPath
@@ -14,6 +14,7 @@
 | 路径含 | 结果 |
 |---|---|
 | `/Arc.app/` | `'arc'` |
+| `/Dia.app/` | `'dia'` |
 | `/Google Chrome for Testing.app/` | `'chrome-for-testing'`（先于 `chrome` 判断） |
 | `/Google Chrome.app/` | `'chrome'` |
 | `/Chromium.app/` | `'chromium'` |
