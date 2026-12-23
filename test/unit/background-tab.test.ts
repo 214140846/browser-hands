@@ -366,6 +366,15 @@ describe('beginClickInterception', () => {
       browser = 'chrome'
     }
   })
+  test('Dia：后台标签里能正常开新标签，和 Chrome 一样不拦截', async () => {
+    browser = 'dia'
+    try {
+      expect(await beginClickInterception(f.addTab({ winState: 'normal', focused: false } as any).id)).toBeNull()
+      expect(S.scripts).toHaveLength(0)
+    } finally {
+      browser = 'chrome'
+    }
+  })
   test('读不到标签 / 窗口 → null', async () => {
     expect(await beginClickInterception(7777)).toBeNull()
     const t = minimizedTab()

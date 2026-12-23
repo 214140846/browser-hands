@@ -9,7 +9,7 @@
 | 组模式 | 浏览器有 `chrome.tabGroups`，且 `browserKind()` 不是 `'arc'` | 会话一个标签组，组里的标签都算 |
 | 清单模式 | 没有 `chrome.tabGroups`，或 `browserKind()` 为 `'arc'` | 会话自己记 `tabIds`，只有清单里还开着的标签算；**不调用任何 `chrome.tabGroups` / `chrome.tabs.group`** |
 
-Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式会让整个串行队列卡死。
+Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式会让整个串行队列卡死。Dia 和 Arc 同一套内核，但 `chrome.tabs.group()` 正常返回（2026-12 在 Dia 1.63 上实测），走组模式。
 
 一个会话一旦进入清单模式（有了 `tabIds`）就一直是清单模式。
 

@@ -165,7 +165,8 @@ describe('Arc：清单模式', () => {
 describe('Chrome：组模式', () => {
   beforeEach(async () => setBrowser('chrome'))
 
-  test('开会话建标签组，joinGroup 入组', async () => {
+  test.each(['chrome', 'dia'])('%s：开会话建标签组，joinGroup 入组', async (kind) => {
+    await setBrowser(kind)
     const s = await beginCall(fresh())
     expect(tracksTabIds(s)).toBe(false)
     expect(s.groupId).toBeGreaterThan(0)
