@@ -85,7 +85,8 @@ export async function openSocket(path: string): Promise<Browser | null> {
 
 const pgrep = (pattern: string) =>
   new Promise<boolean>((ok) => execFile('pgrep', ['-f', pattern], (_e, stdout) => ok((stdout ?? '').trim().length > 0)))
-const chromeRunning = () => pgrep('Google Chrome|Chromium|chrome-mac|Arc\\.app/Contents/MacOS/Arc')
+const chromeRunning = () =>
+  pgrep('Google Chrome|chrome-mac|Arc\\.app/Contents/MacOS/Arc|(^|/)chrome( |$)|(^|/)chromium( |$)')
 // Chrome 拉起的 host：打包版 `thundermcp.mjs host` / 带插件 origin，源码版 `server/host.ts`
 const hostRunning = () => pgrep('thundermcp\\.mjs (host|chrome-extension://)|server/host\\.ts')
 
