@@ -4,6 +4,7 @@ import { withDebugger, send } from './debugger.js'
 import { callOnRef, inPage, locateRef } from './frames.js'
 import { getImage, toViewport } from './screenshot.js'
 import { resolveTabId } from './sessions.js'
+import { clearViewport, emulateViewport } from './viewport.js'
 
 // 导入副作用：上传上限钩子（字节），端到端测试会在运行中改写
 globalThis.__jevUpload = { upload: 10485760 }
@@ -195,6 +196,7 @@ export async function javascriptTool(p, s, g) {
 
 const MAX_W = 7680
 const MAX_H = 4320
+const EMULATE_MAX_W = 768 // 不超过它就按移动端模拟：真实 Chrome 窗口缩不到手机宽度
 
 function checkDimension(name, v, max) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 1) throw badParams(`${name} must be a finite number >= 1`)
@@ -202,15 +204,40 @@ function checkDimension(name, v, max) {
   return Math.floor(v)
 }
 
+// 只写实测值
+function emulationReport(m) {
+  const lines = [
+    `Mobile emulation is ACTIVE for this tab. Measured in the page: innerWidth ${m.innerWidth}, innerHeight ${m.innerHeight}, matchMedia('(max-width: 768px)') ${m.narrow}, matchMedia('(pointer: coarse)') ${m.coarse}.`,
+    'CSS breakpoints, screenshots, clicks and page reads all use this viewport. No CDP connection, debugging port or separate browser is needed. The real browser window did not change.',
+    'It stays on when this tab navigates. After 60 seconds without tool calls the page falls back to desktop layout; the next tool call restores the emulation first. Tabs opened from it are not emulated. The user agent stays desktop. Turn it off with resize_window { tabId, reset: true } when the mobile check is done.',
+  ]
+  if (!m.viewportMeta && !m.blank) lines.push('Note: this page has no <meta name="viewport"> tag. A real phone would lay it out about 980 px wide, not at this width.')
+  return lines.join('\n')
+}
+
 export async function resizeWindow(p) {
+  if (p?.reset === true) {
+    if (!p.tabId) throw badParams('tabId is required')
+    const was = await clearViewport(p.tabId)
+    return { tabId: p.tabId, output: was ? 'Mobile emulation is off. The tab is back to the real window size.' : 'Mobile emulation was not on for this tab; nothing changed.' }
+  }
   const width = checkDimension('width', p?.width, MAX_W)
   const height = checkDimension('height', p?.height, MAX_H)
   const tabId = p.tabId
   if (!tabId) throw badParams('tabId is required')
+  if (width <= EMULATE_MAX_W) return { tabId, output: emulationReport(await emulateViewport(tabId, width, height)) }
+
+  await clearViewport(tabId)
   const tab = await chrome.tabs.get(tabId)
   if (tab?.windowId === undefined || tab.windowId === null) throw fail(undefined, `Tab ${tabId} has no window`)
   await chrome.windows.update(tab.windowId, { width, height })
-  return { tabId, output: `Resized window to ${width}x${height}` }
+  const win = await chrome.windows.get(tab.windowId)
+  const actual = `${win.width}x${win.height}`
+  if (Math.abs(win.width - width) > 1) {
+    throw fail('resize_not_applied', `The browser window is now ${actual}, not the requested ${width}x${height}: the screen or Chrome limits the window width.`)
+  }
+  const later = tab.active ? '' : ' This tab is in the background, so its page may keep the old width. A screenshot does not update it. Check innerWidth before you rely on the layout.'
+  return { tabId, output: `The browser window is now ${actual} (requested ${width}x${height}). The page viewport is smaller than the window.${later}` }
 }
 
 // ---------- 暂存 ----------

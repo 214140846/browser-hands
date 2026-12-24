@@ -77,6 +77,7 @@
 | `./find-ai.js` | `findAi` | `(params: { query, pageContent }) => Promise<{ enabled: false } \| { enabled: true, text }>` | `find_ai` 方法原样委托，错误原样透传（见 `specs/find-ai.md`） |
 | `./page-tools.js` | `javascriptTool` / `fileUpload` / `uploadImage` | `(params, s: Session, g?: Guard) => Promise<object>` | 对应三个工具的实际执行 |
 | `./page-tools.js` | `resizeWindow` / `uploadStash` | `(params) => Promise<object>` | 对应两个工具的实际执行 |
+| `./viewport.js` | `withViewport` | `(tabId: number, fn) => Promise<T>` | 标签开着视口模拟时，先保证模拟有效再执行 `fn`；没开时直接执行（见 `specs/viewport.md`） |
 | `./webmcp.js` | `webmcpList` / `webmcpCall` | `(params, s: Session, g?: Guard) => Promise<object>` | `webmcp_list` 与 `webmcp_call` 的实际执行（见 `specs/webmcp.md`） |
 | `./webmcp.js` | `peekTools` / `formatHint` | `(tabId: number) => Promise<WebMcpSummary[]>` / `(tools) => string` | `read_page` 与 `navigate` 结束后 best-effort 静默探测页面 WebMCP 工具并生成可选 `webmcpHint` |
 
@@ -214,7 +215,9 @@
 |---|---|---|---|
 | 页面操作类 | 标签 | 是 | `read_page`、`get_page_text`、`form_input`、`computer`、`javascript_tool`、`file_upload`、`upload_image`、`webmcp_list`、`webmcp_call` |
 | 导航与任务类 | 标签 | 否 | `navigate`、`jev_task_guard` |
-| 其他 | 无 | 否 | `connect_request`、`connect_cancel`、`hello`、`tabs_context_mcp`、`tabs_create_mcp`、`tabs_close_mcp`、`jev_observe`、`jev_task_release`、`gif_creator`、`batch_begin`、`batch_end`、`read_console_messages`、`read_network_requests`、`resize_window`、`upload_stash`、`find_ai` |
+| 其他 | 无 | 否 | `connect_request`、`connect_cancel`、`hello`、`tabs_context_mcp`、`tabs_create_mcp`、`tabs_close_mcp`、`jev_observe`、`jev_task_release`、`gif_creator`、`batch_begin`、`batch_end`、`read_console_messages`、`read_network_requests`、`resize_window`、`set_viewport`、`upload_stash`、`find_ai` |
+
+「页面操作类」与「导航与任务类」的执行（含起守卫）都包在 `withViewport(标签, …)` 里，`jev_task_guard` 除外：它会一直等到任务结束，不能占着调试器。恢复模拟期间会话被 Stop 时，不再执行工具。
 
 各方法的行为见：`connect_*` / `hello` 第 6 节；`jev_task_*` 第 5 节；`read_page` / `get_page_text` / `form_input` 第 8 节；`computer` 第 9 节；其余第 10 节。
 
@@ -346,6 +349,7 @@
 | `javascript_tool` | `javascriptTool(params, s, 守卫)`，结果原样返回 |
 | `file_upload` / `upload_image` | `fileUpload(params, s, 守卫)` / `uploadImage(params, s, 守卫)`，结果原样返回 |
 | `read_console_messages` / `read_network_requests` | `readConsole(params, s, g)` / `readNetwork(params, s, g)`，其中 `g` 恒为 `undefined`（不守卫）；结果原样返回 |
+| `set_viewport` | 与 `resize_window` 相同。0.2.6 起的 server 用这个名字，旧插件会报 `unknown_method`，不会假装成功 |
 | `resize_window` / `upload_stash` | `resizeWindow(params)` / `uploadStash(params)`（只传 `params`），结果原样返回 |
 | `webmcp_list` / `webmcp_call` | `webmcpList(params, s, 守卫)` / `webmcpCall(params, s, 守卫)`，结果原样返回 |
 

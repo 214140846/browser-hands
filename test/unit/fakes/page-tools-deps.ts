@@ -9,8 +9,13 @@ type PageReply = { output?: unknown; error?: string; errorCode?: string }
 export function makeFakes() {
   const state = {
     // chrome
-    tabs: new Map<number, { url?: string; windowId?: number }>(),
+    tabs: new Map<number, { url?: string; windowId?: number; active?: boolean }>(),
     tabGets: [] as number[],
+    actualWidth: undefined as number | undefined, // Chrome 夹住后的窗口宽度
+    emulations: [] as any[],
+    cleared: [] as number[],
+    emulating: false,
+    measured: {} as any,
     windowUpdates: [] as { windowId: number; props: any }[],
     // debugger
     insideDebugger: false,
@@ -48,6 +53,10 @@ export function makeFakes() {
       update: async (windowId: number, props: any) => {
         state.windowUpdates.push({ windowId, props })
         return { id: windowId, ...props }
+      },
+      get: async (id: number) => {
+        const p = state.windowUpdates.filter((u) => u.windowId === id).at(-1)!.props
+        return { id, ...p, width: state.actualWidth ?? p.width }
       },
     },
   }
@@ -99,6 +108,15 @@ export function makeFakes() {
     },
   }
 
+  const viewportModule = {
+    emulateViewport: async (tabId: number, width: number, height: number) => {
+      state.emulations.push([tabId, width, height])
+      if (state.measured instanceof Error) throw state.measured
+      return { innerWidth: width, innerHeight: height, narrow: true, coarse: true, viewportMeta: true, blank: false, ...state.measured }
+    },
+    clearViewport: async (tabId: number) => (state.cleared.push(tabId), state.emulating),
+  }
+
   const sessionsModule = {
     resolveTabId: (params: any, s: any) => {
       state.resolveCalls.push({ params, s })
@@ -119,6 +137,11 @@ export function makeFakes() {
     state.tabs.clear()
     state.tabGets.length = 0
     state.windowUpdates.length = 0
+    state.actualWidth = undefined
+    state.emulations.length = 0
+    state.cleared.length = 0
+    state.emulating = false
+    state.measured = {}
     state.withDebuggerCalls.length = 0
     state.withDebuggerError = undefined
     state.evals.length = 0
@@ -135,5 +158,5 @@ export function makeFakes() {
     state.guardKinds.length = 0
   }
 
-  return { state, chrome, debuggerModule, framesModule, screenshotModule, sessionsModule, guard, denial, reset }
+  return { state, chrome, debuggerModule, framesModule, screenshotModule, sessionsModule, viewportModule, guard, denial, reset }
 }

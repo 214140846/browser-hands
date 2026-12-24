@@ -6,12 +6,13 @@
 
 ## 1. 冻结的接口
 
-### 导出（恰好九个）
+### 导出（恰好十个）
 
 | 导出 | 同步 / 异步 | 参数 | 返回 |
 |---|---|---|---|
 | `attach` | 异步 | `tabId: number` | `Promise<void>` |
 | `detach` | 异步 | `tabId: number` | `Promise<void>`，永不 reject |
+| `detachIfFree` | 异步 | `tabId: number` | `Promise<void>`，永不 reject |
 | `send` | 异步 | `tabId: number, method: string, params?: object, ms?: number` | `Promise<any>`，resolve 为 Chrome 回调给出的 CDP 响应对象（原样） |
 | `withDebugger` | 异步 | `tabId: number, fn: () => Promise<T> \| T` | `Promise<T>`，即 `fn` 的结果 |
 | `holdDebugger` | 同步 | `tabId: number` | `void` |
@@ -155,6 +156,7 @@ scheme 判断大小写敏感（Chrome 给出的地址 scheme 本就是小写）�
 | 情形 | 结果 |
 |---|---|
 | `detach(tabId)` | 取消该标签空闲计时，`isAttached` 立即为假，请 Chrome 断开；Chrome 报错也正常 resolve |
+| `detachIfFree(tabId)` | 挂着、没有任务在用、没被 hold 时等同 `detach`；否则什么都不做 |
 | `isAttached(tabId)` | 只看本模块记账，不问 Chrome。扩展重启后到下次挂上之前为假 |
 | Chrome `onEvent` 带 tabId | 同步按登记顺序调用每个 `onDebuggerEvent` 订阅者 `(tabId, method, params)`；某个抛错不影响其他 |
 | Chrome `onEvent` 不带 tabId（如扩展目标） | 忽略 |

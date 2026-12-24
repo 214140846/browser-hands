@@ -52,12 +52,13 @@
 |---|---|---|
 | `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name` 或 `createIfEmpty: true` 时，先多发一次只含这两个键中给了的那些（`{ session_name?, createIfEmpty?: true }`）；`createIfEmpty` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
 | `tabs_close_group` | `{}` | `{ closedTabIds: number[] }` |
+| `set_viewport` | `resize_window` 的参数原样 | `{ output, tabId }`。报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头，含 `chrome://extensions`，并说明什么都没改、不要改用 CDP |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
 | `tabs_close_mcp` | `{ tabId }` | `{ tabId: number }` |
 | `read_page` | 客户端给的参数原样 | `{ pageContent: string, viewport: { width: number, height: number }, tabId: number, webmcpHint?: string }` |
 | `get_page_text` | 客户端给的参数原样 | `{ title: string, url: string, source: string, text: string, tabId: number }` |
 | `computer` | 客户端给的参数原样 | `{ output: string, tabId: number, base64Image?: string, imageFormat?: string }` |
-| `form_input` `navigate` `javascript_tool` `resize_window` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 客户端给的参数原样（`file_upload` 见第 10 节） | `{ output: string, tabId: number, webmcpHint?: string }` |
+| `form_input` `navigate` `javascript_tool` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 客户端给的参数原样（`file_upload` 见第 10 节） | `{ output: string, tabId: number, webmcpHint?: string }` |
 | `batch_begin` / `batch_end` | `{}` | 任意 |
 | `upload_stash` | `{ key: string, data: string }` | 任意 |
 
@@ -80,7 +81,7 @@
 | `form_input` | `ref`: string；`value`: string \| boolean \| number 三选一；`tabId`: number | `ref`、`value`、`tabId` |
 | `navigate` | `url`: string；`tabId`: number；`force`: boolean | `url`、`tabId` |
 | `browser_batch` | `actions`: 数组，元素是对象 `{ name: string, input: 对象（键为字符串、值任意） }`，元素内 `name`、`input` 都必填 | `actions` |
-| `resize_window` | `width`: number；`height`: number；`tabId`: number | 三者 |
+| `resize_window` | `width?`: number；`height?`: number；`reset?`: boolean；`tabId`: number | `tabId`（宽高是否必需由插件按 `reset` 判断） |
 | `javascript_tool` | `action`: string（**任意字符串，不是枚举**）；`text`: string；`tabId`: number | 三者 |
 | `read_console_messages` | `tabId`: number；`onlyErrors`: boolean；`clear`: boolean；`pattern`: string；`limit`: number；`jsonKeys`: string[] | `tabId` |
 | `read_network_requests` | `tabId`: number；`urlPattern`: string；`clear`: boolean；`limit`: number | `tabId` |

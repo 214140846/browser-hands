@@ -164,6 +164,8 @@ export function makeFakes() {
     uploadImage: { from: 'image' },
   })
 
+  const viewportModule = group('', { withViewport: async (_tabId: number, fn: Fn) => fn() })
+
   const webmcpModule = {
     ...fixed('', {
       webmcpList: { tabId: 100, output: 'No WebMCP tools found on this page.', tools: [] },
@@ -269,6 +271,7 @@ export function makeFakes() {
       'screenshot.js': screenshotModule,
       'logs.js': logsModule,
       'page-tools.js': pageToolsModule,
+      'viewport.js': viewportModule,
       'webmcp.js': webmcpModule,
       'indicator.js': indicatorModule,
       'gif-recorder.js': gifModule,

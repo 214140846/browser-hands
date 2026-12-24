@@ -8,6 +8,7 @@ mock.module('../../extension/debugger.js', () => f.debuggerModule)
 mock.module('../../extension/frames.js', () => f.framesModule)
 mock.module('../../extension/screenshot.js', () => f.screenshotModule)
 mock.module('../../extension/sessions.js', () => f.sessionsModule)
+mock.module('../../extension/viewport.js', () => f.viewportModule)
 const mod = await import('../../extension/page-tools.js')
 const { filterValue, javascriptTool, resizeWindow, uploadStash, fileUpload, uploadImage } = mod as any
 
@@ -400,6 +401,7 @@ describe('resizeWindow', () => {
     [{ width: 100, height: 4321, tabId: TAB }],
     [{ width: NaN, height: 100, tabId: TAB }],
     [{ width: 100, height: Infinity, tabId: TAB }],
+    [{ reset: true }],
   ])('%p → invalid_params，不读标签', async (p) => {
     tab(3)
     const e = await caught(resizeWindow(p))
@@ -423,6 +425,56 @@ describe('resizeWindow', () => {
     expect(Object.keys(r).sort()).toEqual(['output', 'tabId'])
     expect(r.tabId).toBe(TAB)
     expect(r.output).toContain('900x700')
+  })
+  test('改窗口后按标签是否在前台给提示：后台标签要先读 innerWidth，前台不提示', async () => {
+    const size = { width: 900, height: 700, tabId: TAB }
+    f.state.tabs.set(TAB, { windowId: 3, active: false })
+    expect((await resizeWindow(size)).output).toContain('A screenshot does not update it. Check innerWidth')
+    f.state.tabs.set(TAB, { windowId: 3, active: true })
+    expect((await resizeWindow(size)).output).not.toContain('innerWidth')
+  })
+  test('窗口到不了要求的宽度 → resize_not_applied，含实际宽度，不报成功', async () => {
+    tab(3)
+    f.state.actualWidth = 1710
+    const e = await caught(resizeWindow({ width: 3000, height: 700, tabId: TAB }))
+    expect(e.code).toBe('resize_not_applied')
+    expect(e.message).toContain('1710x700')
+  })
+  test('768 及以下：只模拟该标签，不改窗口；output 用实测值并说明不需要 CDP', async () => {
+    tab(3)
+    f.state.measured = { innerWidth: 376 }
+    const r = await resizeWindow({ width: 375.9, height: 812, tabId: TAB })
+    expect(f.state.emulations).toEqual([[TAB, 375, 812]])
+    expect(f.state.windowUpdates).toHaveLength(0)
+    for (const s of ['Mobile emulation is ACTIVE', 'innerWidth 376', 'innerHeight 812', 'No CDP', 'reset: true']) expect(r.output).toContain(s)
+    expect(r.output).not.toContain('980')
+    await resizeWindow({ width: 768, height: 1024, tabId: TAB })
+    expect(f.state.windowUpdates).toHaveLength(0)
+    await resizeWindow({ width: 769, height: 1024, tabId: TAB })
+    expect(f.state.emulations).toHaveLength(2)
+    expect(f.state.windowUpdates).toHaveLength(1)
+  })
+  test('页面没有 viewport 标签：多一行提示；about:blank 不提示', async () => {
+    f.state.measured = { viewportMeta: false }
+    expect((await resizeWindow({ width: 375, height: 812, tabId: TAB })).output).toContain('980')
+    f.state.measured = { viewportMeta: false, blank: true }
+    expect((await resizeWindow({ width: 375, height: 812, tabId: TAB })).output).not.toContain('980')
+  })
+  test('模拟没生效：错误原样透传', async () => {
+    const boom = (f.state.measured = Object.assign(new Error('no'), { code: 'viewport_not_applied' }))
+    expect(await caught(resizeWindow({ width: 375, height: 812, tabId: TAB }))).toBe(boom)
+  })
+  test('reset：关闭模拟，不看宽高，不改窗口；改大窗口前也先关闭', async () => {
+    f.state.emulating = true
+    const on = await resizeWindow({ reset: true, tabId: TAB })
+    f.state.emulating = false
+    const off = await resizeWindow({ reset: true, tabId: TAB })
+    expect(on.output).not.toBe(off.output)
+    expect(f.state.cleared).toEqual([TAB, TAB])
+    expect(f.state.windowUpdates).toHaveLength(0)
+    tab(3)
+    await resizeWindow({ width: 900, height: 700, tabId: TAB })
+    expect(f.state.cleared).toHaveLength(3)
   })
   test('标签没有所属窗口 → 失败，不改窗口', async () => {
     tab()

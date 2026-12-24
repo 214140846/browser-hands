@@ -137,6 +137,7 @@ describe('handle：指示器与守卫按工具区分', () => {
     ['tabs_create_mcp', false, false],
     ['tabs_close_mcp', false, false],
     ['resize_window', false, false],
+    ['set_viewport', false, false],
     ['read_console_messages', false, false],
     ['read_network_requests', false, false],
     ['upload_stash', false, false],
@@ -732,6 +733,38 @@ describe('navigate / jev_observe / gif_creator / batch', () => {
   })
 })
 
+describe('视口模拟', () => {
+  test('有目标标签的工具都经 withViewport 执行；其他工具和任务守卫不经过', async () => {
+    for (const m of ['read_page', 'get_page_text', 'javascript_tool', 'navigate']) {
+      f.log.length = 0
+      await H(m, { tabId: 102 }).catch(() => {})
+      expect(f.named('withViewport').map((e) => e.args[0])).toEqual([102])
+    }
+    f.log.length = 0
+    await H('resize_window', { tabId: 102 })
+    void H('jev_task_guard', { taskId: 't', tabId: 102 }).catch(() => {})
+    await tick()
+    expect(f.named('withViewport')).toHaveLength(0)
+  })
+  test('恢复模拟期间被 Stop：工具不再执行', async () => {
+    const gate = deferred<void>()
+    f.over.withViewport = async (_t: number, fn: any) => (await gate.promise, fn())
+    const p = caught(H('javascript_tool', {}))
+    await tick()
+    f.state.calls.at(-1)!.stop()
+    gate.resolve()
+    expect((await p).code).toBe('stopped')
+    await tick()
+    expect(f.named('javascriptTool')).toHaveLength(0)
+  })
+  test('模拟恢复不了：错误透传，工具不执行', async () => {
+    const lost = Object.assign(new Error('lost'), { code: 'viewport_lost' })
+    f.over.withViewport = async () => { throw lost }
+    expect(await caught(H('javascript_tool', {}))).toBe(lost)
+    expect(f.named('javascriptTool')).toHaveLength(0)
+  })
+})
+
 describe('委托工具：结果原样返回', () => {
   const cases: [string, string, boolean][] = [
     ['javascript_tool', 'javascriptTool', true],
@@ -740,6 +773,7 @@ describe('委托工具：结果原样返回', () => {
     ['read_console_messages', 'readConsole', true],
     ['read_network_requests', 'readNetwork', true],
     ['resize_window', 'resizeWindow', false],
+    ['set_viewport', 'resizeWindow', false],
     ['upload_stash', 'uploadStash', false],
   ]
   test.each(cases)('%s → %s', async (method, dep, withSession) => {
