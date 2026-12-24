@@ -102,7 +102,7 @@ function recordRequest(b, p) {
 // 加载失败没有 HTTP 状态码：写 Chrome 给的原因，不编一个状态码（编了就和服务端真返回的分不开）
 function failureText(p) {
   const parts = [p.canceled ? 'canceled' : p.errorText, p.blockedReason && `blocked: ${p.blockedReason}`, p.corsErrorStatus?.corsError && `CORS: ${p.corsErrorStatus.corsError}`]
-  return parts.filter(Boolean).join(', ') || 'unknown reason'
+  return parts.filter(Boolean).join(', ') || 'Chrome gave no reason'
 }
 
 // 收到响应头之后才断的请求，状态码和失败原因都要看得到

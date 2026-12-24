@@ -188,7 +188,7 @@ const DEFS: Record<string, Def> = {
   read_page: {
     desc: 'Return the accessibility tree of a page as text; each element carries a ref id usable by computer and form_input. Start with filter=interactive for controls only; use all when you need the surrounding content. Narrow big pages with ref_id, depth or max_chars.',
     shape: {
-      filter: z.enum(['interactive', 'all']).optional().describe('interactive (default) = clickable/typeable elements that are on screen now; with ref_id, also those off screen. all = everything, including off-screen and hidden elements.'),
+      filter: z.enum(['interactive', 'all']).optional().describe('interactive (default) = controls inside the current viewport. Scroll, focus a subtree with ref_id, or use all if a control seems to be missing. all = every element, hidden and off-screen ones too.'),
       tabId: tabId.optional().describe('Target tab; defaults to the active tab of your group.'),
       depth: num.optional().describe('Maximum tree depth to include.'),
       ref_id: str.optional().describe('Only return the subtree rooted at this ref.'),
@@ -211,7 +211,7 @@ const DEFS: Record<string, Def> = {
     shape: {
       action: z.enum(['left_click', 'right_click', 'type', 'screenshot', 'wait', 'scroll', 'key', 'left_click_drag', 'double_click', 'triple_click', 'zoom', 'scroll_to', 'hover']).describe('What to do.'),
       coordinate: xy.optional().describe('[x, y] in screenshot pixels. Target for clicks, hover and scroll; end point for drags.'),
-      text: str.optional().describe('For type: the text. Every line break presses Enter, which can send a chat message or submit a form early; for a new line there, use key with shift+Enter. For key: space-separated key names, e.g. "ctrl+a Backspace". Keys are meant for the page: to open an address or switch tabs, use navigate and the tab tools, not shortcuts such as cmd+L or cmd+T.'),
+      text: str.optional().describe('For type: the text. \\n is sent as a real Enter key press, so multi-line text may submit a form or post a half-written message. Where Enter submits, type one line at a time and press shift+Enter through action=key in between. For key: space-separated key names, e.g. "ctrl+a Backspace". Keys are meant for the page: to open an address or switch tabs, use navigate and the tab tools, not shortcuts such as cmd+L or cmd+T.'),
       duration: num.min(0).max(30).optional().describe('Seconds to wait (action=wait): more than 0, at most 10. For a longer wait, call wait again.'),
       scroll_direction: z.enum(['up', 'down', 'left', 'right']).optional().describe('Direction for scroll.'),
       scroll_amount: num.min(1).max(30).optional().describe('Scroll ticks, 1-30.'),
@@ -482,7 +482,7 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
         } catch (e) {
           failed = true
           const rest = actions.length - i - 1
-          const before = i > 0 ? ' The actions before it already ran, so do not repeat them.' : ''
+          const before = i > 0 ? ' Everything before the failed action took effect; continue from the failed one instead of re-running the whole batch.' : ''
           pieces.push(T(polish(`${real} failed: ${msgOf(e)}\nNot executed: ${rest} remaining action(s) after the failure.${before}`, false)))
           break
         }

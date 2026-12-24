@@ -458,7 +458,7 @@ describe('网络记录', () => {
     [{ errorText: 'net::ERR_ABORTED', canceled: true }, ['canceled']],
     [{ errorText: 'net::ERR_BLOCKED_BY_CLIENT', blockedReason: 'inspector' }, ['net::ERR_BLOCKED_BY_CLIENT', 'inspector']],
     [{ errorText: 'net::ERR_FAILED', corsErrorStatus: { corsError: 'MissingAllowOriginHeader' } }, ['net::ERR_FAILED', 'MissingAllowOriginHeader']],
-    [{}, ['unknown reason']],
+    [{}, ['no reason']],
   ])('加载失败 %p → 显示原因，不编状态码', async (params, wanted) => {
     const t = tab()
     await net(t)
