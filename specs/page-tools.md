@@ -194,7 +194,7 @@
 | 宽度 ≤ 768 | `emulateViewport(tabId, 宽, 高)`；失败原样透传。`output` 含 `Mobile emulation is ACTIVE`、实测的 `innerWidth` / `innerHeight` / `matchMedia`、不需要 CDP、怎么关闭；页面没有 viewport 标签（且不是 `about:blank`）时多一行提示 |
 | 宽度 > 768 | 先 `clearViewport(tabId)`，再 `chrome.windows.update(该标签的 windowId, { width, height })`，然后 `chrome.windows.get` 读实际尺寸 |
 | 窗口实际宽度与要求差 1 像素以上 | `resize_not_applied`，message 含实际尺寸 |
-| 窗口宽度符合 | `output` 含实际尺寸 `{宽}x{高}`；标签不在前台时说明页面要等下次渲染才重排 |
+| 窗口宽度符合 | `output` 含实际尺寸 `{宽}x{高}`；标签不在前台时说明页面可能仍是旧宽度、截图也不会让它更新、要先读 `innerWidth`（2026-12 真机实测：窗口改到 1600，截图后页面仍是 1470） |
 | 宽度 > 768，标签没有 `windowId` | 失败，code 不约束 |
 
 所有参数错误都在读标签之前报出。成功返回 `{ tabId, output }`。
