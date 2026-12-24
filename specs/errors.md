@@ -91,6 +91,11 @@
 | `element_unsupported` | The target is not a fillable form control. Use read_page to find the input, select or textarea. |
 | `element_not_visible` | The element is hidden or collapsed. Open the menu or section that contains it, or act on its visible label instead; a hidden checkbox, select or text field can still be set with form_input. |
 | `element_not_editable` | The target is disabled or read-only. Meet the page conditions that enable it first. |
+| `dialog_opened` | Read the text, then call answer_dialog in a separate call with this dialogId. accept: true presses OK for the user and may be irreversible, such as deleting data. If the user did not clearly ask for that result, use accept: false or ask the user first. |
+| `dialog_blocking` | Read the text, then call answer_dialog in a separate call with this dialogId, and run this action again afterwards if it is still needed. accept: true presses OK for the user and may be irreversible, such as deleting data. If the user did not clearly ask for that result, use accept: false or ask the user first. |
+| `dialog_changed` | Read the text of the dialog that is open now and decide again. Do not reuse the earlier decision. |
+| `dialog_closed` | The browser may have closed it, possibly because the tab is not in front, or the user did. Read the page to see what happened. If the dialog has to be answered, ask the user to bring the tab to the front first. |
+| `dialog_not_open` | The user or the browser may have closed it. Read the page to see the current state before acting again. |
 | `navigate_beforeunload_blocked` | The page blocked leaving because of unsaved changes. Deal with them first, or pass force: true to discard them and leave. |
 | `navigate_no_history` | No page to go back or forward to in history. |
 | `navigate_load_failed` | Page failed to load (bad URL, network error or certificate problem). Check the URL and retry. |

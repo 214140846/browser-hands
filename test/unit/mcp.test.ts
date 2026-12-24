@@ -127,6 +127,7 @@ const EXPECT: Record<string, { props: Record<string, any>; required: string[] }>
   },
   find: { props: { query: STR, tabId: NUM }, required: ['query'] },
   form_input: { props: { ref: STR, value: { type: ['string', 'boolean', 'number'] }, tabId: NUM }, required: ['ref', 'value', 'tabId'] },
+  answer_dialog: { props: { tabId: NUM, dialogId: STR, accept: BOOL, promptText: STR }, required: ['tabId', 'dialogId', 'accept'] },
   navigate: { props: { url: STR, tabId: NUM, force: BOOL }, required: ['url', 'tabId'] },
   browser_batch: { props: { actions: { type: 'array', items: { type: 'object', required: ['name', 'input'], props: { name: STR, input: { type: 'object' } } } } }, required: ['actions'] },
   resize_window: { props: { width: NUM, height: NUM, reset: BOOL, tabId: NUM }, required: ['tabId'] },
@@ -171,9 +172,9 @@ const shape = (s: any): any => {
 }
 
 describe('工具清单与 schema', () => {
-  test('恰好 23 个工具，名字一一对应', () => {
+  test('恰好 24 个工具，名字一一对应', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(EXPECT).sort())
-    expect(tools.length).toBe(23)
+    expect(tools.length).toBe(24)
   })
   test('每个工具的 description 是非空字符串', () => {
     for (const t of tools) {
@@ -298,6 +299,28 @@ describe('标签管理', () => {
     expect(S.calls[0].params).toEqual({})
     expect(text(r)).toContain('11, 12')
     expect(tabJson(text(r))).toBeUndefined()
+  })
+  test('answer_dialog 不能放进 browser_batch：应答必须是单独一次调用', async () => {
+    const r = await call('browser_batch', { actions: [{ name: 'answer_dialog', input: { tabId: 1, dialogId: 'a1', accept: true } }] })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^batch_invalid_input/)
+    expect(S.calls).toHaveLength(0)
+  })
+  test('answer_dialog：缺 accept 或 accept 不是布尔 → 拒绝，不发给插件', async () => {
+    await rejected('answer_dialog', { tabId: 1, dialogId: 'a1' })
+    await rejected('answer_dialog', { tabId: 1, dialogId: 'a1', accept: 'true' })
+    await rejected('answer_dialog', { tabId: 1, accept: true })
+  })
+  test('answer_dialog：参数原样转发，结果带插件的 output', async () => {
+    S.replies.set('answer_dialog', { output: 'DLG-DONE', tabId: 1 })
+    const r = await call('answer_dialog', { tabId: 1, dialogId: 'a1', accept: false })
+    expect(S.calls[0]).toMatchObject({ method: 'answer_dialog', params: { tabId: 1, dialogId: 'a1', accept: false } })
+    expect(text(r)).toContain('DLG-DONE')
+  })
+  test('标签块：开着弹窗的标签写明弹窗文字', async () => {
+    S.tabs = [{ tabId: 7, title: 'x', url: 'y', dialog: 'Type: confirm. DLG-TEXT' }]
+    const t = text(await call('tabs_context_mcp'))
+    expect(t.split('\n').some((l) => l.includes('DLG-TEXT') && l.includes('answer_dialog'))).toBe(true)
   })
   test('标签块里没有标签：提示先调 tabs_create_mcp；有标签时不提示', async () => {
     S.tabs = []
@@ -780,6 +803,19 @@ describe('browser_batch', () => {
     expect(failBlock).toContain('took effect')
     // 标签块仍在
     expect(hasTabBlock(t)).toBe(true)
+  })
+  test('弹窗打断批处理：立即停下，带回弹窗文字；叫代理先处理弹窗，不叫它从这一项重来', async () => {
+    S.replies.set('computer', new Error('dialog_opened: Text written by the page: "Delete 3 orders?"'))
+    const r = await call('browser_batch', {
+      actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 }), act('form_input', { ref: 'r', value: 'v', tabId: 1 })],
+    })
+    expect(r.isError).toBe(true)
+    expect(methods()).not.toContain('form_input')
+    expect(methods()).not.toContain('answer_dialog')
+    const failBlock = texts(r).find((x) => x.includes('dialog_opened'))!
+    expect(failBlock).toContain('Delete 3 orders?')
+    expect(failBlock).toContain('deal with the dialog first')
+    expect(failBlock).not.toContain('continue from the failed one')
   })
   test('最后一项出错：未执行数为 0', async () => {
     S.replies.set('navigate', new Error('page_loading: busy'))

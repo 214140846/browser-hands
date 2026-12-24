@@ -6,7 +6,7 @@
 
 | 导出 | 参数 | 返回 |
 |---|---|---|
-| `emulateViewport` | `tabId, width, height`（CSS 像素，整数） | `Promise<Measured>`，页面里的实测值 |
+| `emulateViewport` | `tabId, width, height`（CSS 像素，整数），`signal?` | `Promise<Measured>`，页面里的实测值 |
 | `clearViewport` | `tabId` | `Promise<boolean>`：之前是否开着。永不因 CDP 失败而 reject |
 | `withViewport` | `tabId, fn` | `fn` 的结果；`fn` 的错误原样透传 |
 
@@ -24,6 +24,7 @@
 | 页面缩放为 z | 发出的宽高乘以 z 并向上取整，使 `innerWidth` 等于要求的宽度。z 小于 1 时允许 1/z 像素的取整误差 |
 | 首次实测不符 | 调一次 `wakeHidden`（隐藏标签不渲染就不重排），再每 100 毫秒读一次，共等 3 秒 |
 | 3 秒后仍不符，或页面不回应 | 撤销模拟，断开调试器，reject `viewport_not_applied`；读到过尺寸时 message 含实测宽高 |
+| 确认期间 `signal` 中止（弹窗、Stop） | 仍以原错误 reject，但保留模拟。下一次 `withViewport` 先确认尺寸再执行，确认不了就报 `viewport_lost`。否则调用方只看到弹窗错误，不知道尺寸已被撤销 |
 | 挂不上调试器 | 撤销，原错误透传 |
 | 开着时再开 | 换成新尺寸 |
 | 标签导航 | 模拟保留。换到缩放比例不同的网站时按新比例重发 |
@@ -31,7 +32,7 @@
 | `withViewport`，没开模拟 | 直接执行 `fn`，不碰调试器 |
 | `withViewport`，开着 | 占用调试器；断开过就先重挂、恢复并等重排，再执行 `fn` |
 | `withViewport`，恢复不了 | 撤销模拟，不执行 `fn`，reject `viewport_lost`。只报一次，之后的调用按没开处理 |
-| `withViewport` 恢复时页面不回应但命令已成功 | 照常执行 `fn`（页面可能正弹着对话框，要让工具去处理） |
+| `withViewport` 恢复时页面不回应但命令已成功 | 照常执行 `fn`（页面可能正弹着对话框，要让工具去处理）。下一次调用仍会再确认尺寸 |
 | `clearViewport` | 清掉两项模拟；没有任务在用、也没被 hold 时立即断开调试器 |
 | 标签关闭、会话关闭 | 忘掉该标签的模拟 |
 

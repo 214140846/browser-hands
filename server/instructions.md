@@ -19,6 +19,7 @@ Agents often fail prematurely. You must not report artificial blockages. After a
 Halt autonomous execution and query the user ONLY under these specific circumstances:
 - **Irreversible Actions:** Immediately before clicking final submit, payment, send, or delete buttons, unless the user explicitly pre-authorized the action.
 - **Active CAPTCHAs:** When encountering a genuine, interactive human verification challenge. Do not attempt to solve or bypass it. Pause, instruct the user to complete it manually in the browser, and wait for their confirmation to resume.
+- **Page Dialogs:** When a call reports a page dialog (`alert`, `confirm`, `prompt`), read its text, then answer it with `answer_dialog` in a separate call. `accept: true` counts as clicking the button it stands for: if it deletes, pays, sends or submits something the user did not explicitly authorize, ask the user first.
 - **Missing Secrets:** When passwords, payment details, or strictly personal information is required but absent from your context.
 - **Total Failure:** When all 3+ fallback methods for a single step have comprehensively failed.
 

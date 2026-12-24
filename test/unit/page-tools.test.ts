@@ -454,6 +454,11 @@ describe('resizeWindow', () => {
     expect(f.state.emulations).toHaveLength(2)
     expect(f.state.windowUpdates).toHaveLength(1)
   })
+  test('把中止信号交给模拟（弹窗打断时靠它决定保留还是撤销）', async () => {
+    const { signal } = new AbortController()
+    await resizeWindow({ width: 375, height: 812, tabId: TAB }, signal)
+    expect(f.state.emulateSignal).toBe(signal)
+  })
   test('页面没有 viewport 标签：多一行提示；about:blank 不提示', async () => {
     f.state.measured = { viewportMeta: false }
     expect((await resizeWindow({ width: 375, height: 812, tabId: TAB })).output).toContain('980')

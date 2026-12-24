@@ -1,4 +1,4 @@
-// dispatch 单测专用替身：假 chrome + 14 个同目录依赖的替身模块。
+// dispatch 单测专用替身：假 chrome + 同目录依赖的替身模块。
 // 只按 specs/dispatch.md 依赖表的签名模拟；每次调用记进 log，行为可由测试经 over 覆盖。
 type Fn = (...a: any[]) => any
 
@@ -166,6 +166,12 @@ export function makeFakes() {
 
   const viewportModule = group('', { withViewport: async (_tabId: number, fn: Fn) => fn() })
 
+  const dialogsModule = group('', {
+    openDialogText: (_tabId: number) => undefined,
+    stopOnDialog: async (_tabId: number, run: Fn, _opts: { abort: Fn; attach?: boolean }) => run(),
+    answerDialog: async () => ({ output: 'answered' }),
+  })
+
   const webmcpModule = {
     ...fixed('', {
       webmcpList: { tabId: 100, output: 'No WebMCP tools found on this page.', tools: [] },
@@ -200,6 +206,7 @@ export function makeFakes() {
       return {
         stopped,
         signal: controller.signal,
+        abort: () => controller.abort(),
         done: () => {
           entry.doneCount++
           log.push({ name: 'call.done', args: [sessionId, tabId] })
@@ -272,6 +279,7 @@ export function makeFakes() {
       'logs.js': logsModule,
       'page-tools.js': pageToolsModule,
       'viewport.js': viewportModule,
+      'dialogs.js': dialogsModule,
       'webmcp.js': webmcpModule,
       'indicator.js': indicatorModule,
       'gif-recorder.js': gifModule,

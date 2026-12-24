@@ -33,7 +33,7 @@ Browser Hands is a Chrome extension plus a small local MCP (Model Context Protoc
 Most browser automation for agents means a cloud VM, a heavy headless browser, or an extension that eats your CPU and takes over your session.
 
 - **Local only.** No cloud, no accounts, no sidebar chat, no per-site permission popups. Your agent talks to your Chrome through a local process.
-- **Familiar tool interface.** 16 of the 26 tools use the same names and arguments as the browser tools agents already know from Claude in Chrome, so existing prompts mostly carry over. The other 10 are Browser Hands additions.
+- **Familiar tool interface.** 16 of the 24 tools use the same names and arguments as the browser tools agents already know from Claude in Chrome, so existing prompts mostly carry over. The other 8 are Browser Hands additions.
 - **Small footprint.** Screenshots are scaled by Chrome itself through the DevTools Protocol. No in-page canvas work, no animated overlays.
 - **Native WebMCP support (zero Chrome flags).** Automatically discovers and calls tools exposed by WebMCP-enabled pages (`document.modelContext`, `navigator.modelContext`, `navigator.modelContextTesting`, declarative `<form[toolname]>`, and CDP `WebMCP`) via `webmcp_list` and `webmcp_call`—even on stock Chrome without enabling experimental flags.
 
@@ -177,7 +177,7 @@ To save you time, here is what Browser Hands does not cover today:
 - **Brave, Edge, Vivaldi** are not tested. Google Chrome 116+ is the target; Arc on macOS is supported (see below).
 - **Locked-down Chrome** where Developer mode is disabled by policy: the extension is loaded unpacked, so it needs Developer mode.
 - **CAPTCHAs and anti-bot checks** are not solved or bypassed. The agent pauses and asks you.
-- **`alert` / `confirm` dialogs** are not answered automatically. Only "leave page?" prompts are handled during navigation.
+- **`alert` / `confirm` / `prompt` dialogs** are never answered automatically. The agent gets the text and has to answer in a separate `answer_dialog` call. A dialog that opened while Chrome's debugging bar was not showing cannot be read or answered; close it yourself. "Leave page?" prompts are still handled by `navigate`.
 - **Scheduling** is not built in. Use your agent client or cron to start a session.
 - **A browser on another machine** (remote server, SSH) cannot be controlled. The MCP server and Chrome must be on the same computer.
 - **Generating Playwright test code**, performance traces and Electron apps are out of scope.
@@ -283,18 +283,19 @@ graph TD
 
 ## Tools
 
-27 tools in total.
+24 tools in total.
 
 **Same names and arguments as Claude in Chrome (16):**
 `tabs_context_mcp`, `tabs_create_mcp`, `tabs_close_mcp`, `read_page`, `get_page_text`, `find`, `computer`, `form_input`, `navigate`, `resize_window`, `javascript_tool`, `read_console_messages`, `read_network_requests`, `file_upload`, `upload_image`, `gif_creator`
 
 `resize_window` also emulates a mobile viewport: a width of 768 or less applies to that one tab (`innerWidth`, `matchMedia`, media queries, touch detection) and leaves your window alone. `reset: true` turns it off.
 
-**Browser Hands additions (11):**
+**Browser Hands additions (8):**
 
 | Tool | What it does |
 |---|---|
 | `browser_batch` | Run several simple actions in one call. |
+| `answer_dialog` | Press OK or Cancel in a page's `alert`, `confirm` or `prompt` dialog, or fill in a prompt. Needs the id that is reported together with the dialog text. |
 | `tabs_close_group` | Close the session's whole tab group when the work is done. |
 | `webmcp_list`, `webmcp_call` | Discover and invoke WebMCP tools exposed by the current page across all frames (works with or without Chrome's experimental WebMCP flag), with automatic secret redaction and multi-frame routing. |
 | `list_connected_browsers`, `select_browser`, `switch_browser` | See every connected Chrome profile (name and email) and choose which one to drive. |

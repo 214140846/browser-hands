@@ -32,6 +32,7 @@ export function makeFakes() {
     // screenshot
     images: new Map<string, { base64: string; format: string }>(),
     imageLookups: [] as { session: string; id: string }[],
+    emulateSignal: undefined as AbortSignal | undefined,
     viewportCalls: [] as { tabId: number; point: any; action: string }[],
     toViewportImpl: doubled as Fn,
     // sessions
@@ -109,7 +110,8 @@ export function makeFakes() {
   }
 
   const viewportModule = {
-    emulateViewport: async (tabId: number, width: number, height: number) => {
+    emulateViewport: async (tabId: number, width: number, height: number, signal?: AbortSignal) => {
+      state.emulateSignal = signal
       state.emulations.push([tabId, width, height])
       if (state.measured instanceof Error) throw state.measured
       return { innerWidth: width, innerHeight: height, narrow: true, coarse: true, viewportMeta: true, blank: false, ...state.measured }

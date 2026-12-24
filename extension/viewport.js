@@ -66,12 +66,12 @@ async function ready(tabId, st) {
   if (m !== null && !matches(m, st)) {
     throw fail('viewport_not_applied', `The page is ${m.innerWidth}x${m.innerHeight}, not the requested ${st.width}x${st.height}`)
   }
-  st.dirty = false
+  st.dirty = m === null // 没读到就留着，下一次调用再确认
   return m
 }
 
-/** 开启（或改成新尺寸）。成功返回实测值；没有生效则撤销并 reject */
-export async function emulateViewport(tabId, width, height) {
+/** 开启（或改成新尺寸）。成功返回实测值；没有生效则撤销并 reject。确认期间 signal 中止（弹窗、Stop）：保留模拟，由下一次 withViewport 确认 */
+export async function emulateViewport(tabId, width, height, signal) {
   const st = { width, height, zoom: 1, applying: null, dirty: true }
   wanted.set(tabId, st)
   try {
@@ -79,7 +79,7 @@ export async function emulateViewport(tabId, width, height) {
     if (!m) throw fail('viewport_not_applied', 'The page did not answer, so its viewport size could not be confirmed. A dialog may be open or the page may be frozen')
     return m
   } catch (e) {
-    if (wanted.get(tabId) === st) await clearViewport(tabId)
+    if (!signal?.aborted && wanted.get(tabId) === st) await clearViewport(tabId)
     throw e
   }
 }
