@@ -30,18 +30,18 @@
 
 | 函数 | 参数 | 返回 |
 |---|---|---|
-| `scan` | `opts: { filter?: 'interactive' \| 'all', depth?: number \| null, maxChars?: number \| null, refId?: string \| null, compact?: boolean }` | 成功 `{ pageContent: string, viewport: { width, height }, compact?: string }`；编号失效 `{ error: string, errorCode: 'ref_stale', pageContent: '', viewport }` |
+| `scan` | `opts: { filter?: 'interactive' \| 'all', depth?: number \| null, maxChars?: number \| null, refId?: string \| null, compact?: boolean }` | 成功 `{ pageContent: string, viewport: { width, height }, compact?: string, offscreen?: number }`；编号失效 `{ error: string, errorCode: 'ref_stale', pageContent: '', viewport }` |
 | `pageText` | `maxChars: number` | `{ text: string, source: string, title: string, url: string, error?: string }` |
-| `locate` | `ref: string` | `{ success: true, coordinates: [number, number] }` 或 `{ success: false, errorCode: 'ref_stale', error: string }` |
+| `locate` | `ref: string` | `{ success: true, coordinates: [number, number], invisible?: true }` 或 `{ success: false, errorCode: 'ref_stale', error: string }` |
 | `scrollFallback` | `x, y, dx, dy: number` | `true` |
-| `formInput` | `ref: string, value: unknown` | `{ output: string }` 或 `{ error: string, errorCode: string }` |
+| `formInput`（异步） | `ref: string, value: unknown` | `{ output: string }` 或 `{ error: string, errorCode: string }` |
 | `observe` | `opts: { max?: number, quietMs?: number, capMs?: number, textChars?: number }` | `Promise<Observation>`（见第 9 节） |
 | `uploadFiles` | `ref: string, files: FileSpec[]` | `{ output: string }` 或 `{ error: string, errorCode: string }` |
 | `dropFiles` | `x: number, y: number, files: FileSpec[], shown: [number, number]` | `{ output: string }` 或 `{ error: string }` |
 
 `FileSpec = { data: string /* base64 */, name: string, mimeType?: string }`。坐标一律是当前 frame 视口的 CSS 像素。`viewport` 的 `width` / `height` 为窗口内部宽高（CSS 像素）。
 
-除 `observe` 外全部同步。函数自己不抛异常：页内异常一律折成结果对象（见各节）。
+除 `observe` 和 `formInput` 外全部同步。函数自己不抛异常：页内异常一律折成结果对象（见各节）。
 
 ### 错误码（结果对象里的 `errorCode`，字符串）
 
@@ -82,7 +82,7 @@
 |---|---|---|
 | 元素不可见（`display:none`、`visibility:hidden`、`opacity:0`） | 不收；`display:none` 的整棵子树都不收，但 `display:contents` 的元素自身不算不可见，子孙照常处理 | 照收 |
 | 元素自带 `aria-hidden="true"` | 不收 | 照收 |
-| 元素完全在视口外 | 不收（给了 `refId` 时不做视口限制） | 照收 |
+| 元素完全在视口外 | 不收（给了 `refId` 时不做视口限制）；其他条件都满足的，计入结果的 `offscreen`（见 5.9） | 照收 |
 | 收录条件 | 「可交互」：原生交互标签（链接 `a`；按钮 `button`；表单控件 `input`、`select`、`textarea`；展开控件 `details`、`summary`），或带 `onclick` 属性、带 `tabindex` 属性、`role` 为 `button` / `link`、`contenteditable="true"`；或「手形起点」：计算样式 `cursor` 为 `pointer` 而父元素不是 `pointer`（`cursor` 会继承，只认开始变成手形的那一层） | 「可交互」（不含手形起点），或有 `role` 属性，或是标题 `h1`–`h6`，或地标标签（`article`、`aside`、`footer`、`header`、`main`、`nav`、`section`），或有名字，或角色不是 `generic` / `image` |
 
 ### 5.3 每行格式
@@ -150,7 +150,11 @@
 ### 5.8 精简表（`compact`）
 
 - `compact` 为真：结果多一个 `compact` 字符串，每个被输出且「可交互」（5.2 的标记条件，不含手形起点）的元素一行，按输出顺序；每行以编号开头（不带方括号），后跟一个空格、角色，有名字时再跟带双引号的名字。各行以单个换行 `\n` 连接，末尾不带换行；没有符合的元素时为空串。
-- `compact` 为假或缺省：结果里没有 `compact` 键。成功结果只有 `pageContent`、`viewport`（及 `compact`）这几个键。
+- `compact` 为假或缺省：结果里没有 `compact` 键。成功结果只有 `pageContent`、`viewport`（及 `compact`、`offscreen`）这几个键。
+
+### 5.9 视口外的数量（`offscreen`）
+
+`'interactive'` 模式且没给 `refId` 时，只因为在视口外而没收的元素个数。为 0 时没有这个键；`'all'` 模式和给了 `refId` 时也没有。用途：让代理知道「没列出」不等于「页面上没有」。扫描因元素上限提前停止时，只含已走过的部分。
 
 ## 6. pageText：读正文
 
@@ -185,7 +189,11 @@
 | 情形 | 结果 |
 |---|---|
 | 编号失效 | `{ success: false, errorCode: 'ref_stale', error }` |
-| 有效 | 立即（无动画）把元素滚到视口正中，返回滚动后元素边框盒中心点的视口坐标 `{ success: true, coordinates: [x, y] }` |
+| 元素点得到：边框盒宽高都大于 0，且 `visibility` 计算值为 `visible` | 立即（无动画）把元素滚到视口正中，返回滚动后元素边框盒中心点的视口坐标 `{ success: true, coordinates: [x, y] }` |
+| 元素自己点不到，但展平后的子孙（5.1）里有点得到的（如 `display:contents` 的按钮、只包着浮动图片的链接） | 同上，但滚动和取中心点都用按文档顺序的第一个这样的子孙 |
+| 自己和子孙都点不到 | 仍尝试滚动，结果另带 `invisible: true`；此时坐标没有意义，不能拿去点击 |
+
+`opacity:0` 不算点不到：自定义勾选框和上传按钮常把透明的原生控件盖在上面，真实点击有效。
 
 ### 8.2 scrollFallback
 
@@ -198,7 +206,7 @@
 | 控件 | 接受的 `value` 与效果 | 拒绝（`input_invalid`） |
 |---|---|---|
 | 下拉 | `value` 转字符串后等于某选项的 value 或显示文字 → 选中该项 | 找不到匹配选项 |
-| 复选框 | 布尔值，表示目标勾选状态 | 不是布尔值（字符串 `'true'` 也不算）；改完状态仍不对（页面拦了） |
+| 复选框 | 布尔值，表示目标勾选状态 | 不是布尔值（字符串 `'true'` 也不算）；改完状态仍不对（页面拦了，见下） |
 | 单选 | 除 `false` 外任何值都表示「选中」 | `false`（单选不能取消，只能选同组另一项）；改完状态仍不对 |
 | 数字框 | 能转成数字的值，或空串（表示清空） | 转数字是 `NaN` 的非空值；浏览器把写入的值清空（拒收） |
 | 滑块（range） | 能转成数字的值 | 转数字是 `NaN`；浏览器拒收 |
@@ -206,6 +214,8 @@
 | 其余文字类（含 textarea） | 写入 `String(value)` | — |
 
 复选框 / 单选：当前状态与目标不同时对元素调用一次 `click()`（框架监听的是 click，由浏览器自己派发后续事件）；已是目标状态时不点击，直接成功。
+
+点击后状态已对就立即成功；还不对时每 50 毫秒复查，最多 800 毫秒，期间变对即成功。受控组件常在点击之后才异步更新，立刻判断会误报；800 毫秒项目自定，够一次请求或重渲染，又不让真被拦的情形等太久。标签在后台（`document.hidden`）时上限为 3000 毫秒：Chrome 把后台标签的计时器放慢到每秒一次，页面自己 300 毫秒的延迟更新实测要约 1 秒才生效，800 毫秒会误报；3 秒够连续两次延迟更新。等待期间元素被页面换掉（脱离文档）→ `ref_stale`，提示重新读页面，不当作成功或被拦。因此 `formInput` 返回 Promise。
 
 其他错误：
 

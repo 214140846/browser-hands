@@ -31,7 +31,7 @@
 | `./debugger.js` | `send` | `(tabId: number, method: string, params?: object, ms?: number) => Promise<any>` | 发 CDP `Runtime.evaluate`，resolve 为 CDP 响应（含 `result` / `exceptionDetails`）；`ms` 为本次命令的等待上限（毫秒），超时或失败 reject |
 | `./frames.js` | `callOnRef` | `(tabId: number, ref: string, op: string, args: unknown[]) => Promise<PageResult>` | 在 `ref` 所属 frame 里调用页内函数 `op`，页内函数的第一个参数是该 frame 内的本地编号、其后接 `args` |
 | `./frames.js` | `inPage` | `(tabId: number, op: string, args: unknown[], frameId?: number) => Promise<PageResult>` | 在指定 frame（缺省主 frame，即 0）里调用页内函数 `op` |
-| `./frames.js` | `locateRef` | `(tabId: number, ref: string) => Promise<[number, number]>` | 元素中心点（主页面视口 CSS 像素）；找不到时 reject |
+| `./frames.js` | `locateRef` | `(tabId: number, ref: string) => Promise<[number, number]>` | 元素中心点（主页面视口 CSS 像素）；找不到或没有可见区域时 reject |
 | `./screenshot.js` | `getImage` | `(session: string, id: string) => { base64: string, format: string } \| undefined` | 按会话名 + 图片 id 取缓存的截图；`format` 实际为 `'png'` 或 `'jpeg'` |
 | `./screenshot.js` | `toViewport` | `(tabId: number, point: [number, number], action: string) => [number, number]` | 截图坐标换成视口坐标；越界时同步抛错（`code: 'coordinate_out_of_bounds'`），本模块原样透传 |
 | `./viewport.js` | `emulateViewport` / `clearViewport` | 见 `specs/viewport.md` | 开启并返回实测值 / 关闭 |

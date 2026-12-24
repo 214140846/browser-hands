@@ -531,6 +531,16 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
 // ---------- read_page ----------
 describe('read_page', () => {
   const DEFAULTS = { filter: 'interactive', depth: null, maxChars: 50000, refId: null, compact: false }
+  test('offscreen：各 frame 相加；都没有时结果里没有这个字段', async () => {
+    f.state.frames = [
+      { frameId: 0, result: { pageContent: 'main', offscreen: 3 } },
+      { frameId: 2, result: { pageContent: 'sub', offscreen: 4 } },
+      { frameId: 5, result: { error: 'x', pageContent: '' } },
+    ]
+    expect((await H('read_page')).offscreen).toBe(7)
+    f.state.frames = [{ frameId: 0, result: { pageContent: 'main' } }]
+    expect('offscreen' in (await H('read_page'))).toBe(false)
+  })
   test('缺省选项交给 scanAll；先过守卫', async () => {
     f.state.frames = [{ frameId: 0, result: { pageContent: 'main' } }]
     const r = await H('read_page', {})
@@ -1107,8 +1117,14 @@ describe('computer：scroll / scroll_to', () => {
   test('scroll_to：要 ref；按 ref 定位（滚进视口）；output 含 ref', async () => {
     await expectBad({ action: 'scroll_to' })
     const r = await C({ action: 'scroll_to', ref: 'f3:ref_1' })
-    expect(first('locateRef').args).toEqual([100, 'f3:ref_1'])
+    expect(first('locateRef').args).toEqual([100, 'f3:ref_1', { scrollOnly: true }])
     expect(r.output).toContain('f3:ref_1')
+  })
+  test.each([['left_click'], ['double_click'], ['right_click'], ['hover']])('%s 的 ref 没有可见区域：原样透传，不发任何鼠标事件', async (action) => {
+    const hidden = Object.assign(new Error('no box'), { code: 'element_not_visible' })
+    f.over.locateRef = async () => { throw hidden }
+    expect(await caught(C({ action, ref: 'ref_1' }))).toBe(hidden)
+    for (const n of ['input.click', 'input.hover', 'pointIndicator']) expect(f.named(n)).toHaveLength(0)
   })
   test('scroll_to 定位失败：原样透传', async () => {
     const nf = Object.assign(new Error('nf'), { code: 'locate_failed' })

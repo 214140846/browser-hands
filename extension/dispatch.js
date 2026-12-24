@@ -243,6 +243,8 @@ async function readPage(params, s, g) {
     if (result.compact) lists.push(prefixCompact(result.compact, frameId))
   }
   const out = { ...main.result, pageContent: redactLinks(pieces.join('\n')), tabId }
+  const offscreen = frames.reduce((n, f) => n + (f.result.offscreen ?? 0), 0)
+  if (offscreen) out.offscreen = offscreen
   if (lists.length) out.compact = lists.join('\n')
   else if (main.result.compact === undefined) delete out.compact
   const hint = await maybeWebMcpHint(tabId)
@@ -417,7 +419,7 @@ const ACTIONS = {
     const { ref } = c.params
     if (!ref) throw invalid('"ref" is required for scroll_to')
     await c.recheck('scroll_to')
-    await locateRef(c.tabId, ref)
+    await locateRef(c.tabId, ref, { scrollOnly: true })
     return { output: `scroll_to | ${ref}` }
   },
   wait: async (c) => {

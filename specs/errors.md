@@ -89,6 +89,7 @@
 | `cdp_timeout` | The page may be unresponsive. Retry, or reload it with navigate. |
 | `input_invalid` | Invalid input value. Fix it using the format or options given in the error. |
 | `element_unsupported` | The target is not a fillable form control. Use read_page to find the input, select or textarea. |
+| `element_not_visible` | The element is hidden or collapsed. Open the menu or section that contains it, or act on its visible label instead; a hidden checkbox, select or text field can still be set with form_input. |
 | `element_not_editable` | The target is disabled or read-only. Meet the page conditions that enable it first. |
 | `navigate_beforeunload_blocked` | The page blocked leaving because of unsaved changes. Deal with them first, or pass force: true to discard them and leave. |
 | `navigate_no_history` | No page to go back or forward to in history. |
