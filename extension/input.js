@@ -93,13 +93,16 @@ const mouseEvent = (tabId, type, x, y, extra = {}) =>
 const PRESS_LIMIT_MS = 30000 // 按下期间单条鼠标命令的上限
 const UNBLOCK_MS = 600000 // 命令被弹窗挡住时，最多再等这么久才松开（弹窗可能很久才有人应答）
 
+const releasing = new Map() // tabId → 还在后台做的松开；下一次按下要等它，否则会被它提前松开
+const mouseTimeout = () => Object.assign(new Error(`${MOUSE} got no response within ${PRESS_LIMIT_MS} ms`), { code: 'cdp_timeout' })
+
 // 按下 → during(move) → 在 end 处松开。按下之后被中止（用户 Stop、页面弹窗）或出错，都放弃这次按下：目标元素不能收到 mouseup / click
 async function pressed(tabId, start, end, { button, modifiers = 0, clickCount = 1 }, signal, during) {
   const extra = { modifiers, button, clickCount }
   let last // 最近一条命令，超时后仍在等 Chrome 执行完
   const held = (type, [x, y]) => {
     last = send(tabId, MOUSE, { type, x: Math.round(x), y: Math.round(y), ...extra, buttons: BUTTON_MASK[button] ?? 0 }, UNBLOCK_MS)
-    return withTimeout(last, PRESS_LIMIT_MS, () => Object.assign(new Error(`${MOUSE} got no response within ${PRESS_LIMIT_MS} ms`), { code: 'cdp_timeout' }))
+    return withTimeout(last, PRESS_LIMIT_MS, mouseTimeout)
   }
   // 在按下处发一次「没有按键」的移动（元素不再是按下状态，也解除指针捕获），再在视口外松开。
   // 弹窗开着时发出的松开会被 Chrome 丢掉，所以先等上一条命令执行完。
@@ -108,12 +111,17 @@ async function pressed(tabId, start, end, { button, modifiers = 0, clickCount = 
     await mouseEvent(tabId, 'mouseMoved', ...start, { buttons: 0 })
     await mouseEvent(tabId, 'mouseReleased', -1, -1, { button, buttons: 0, clickCount: 1 })
   }
+  if (releasing.has(tabId)) await withTimeout(releasing.get(tabId), PRESS_LIMIT_MS, mouseTimeout)
+  checkAbort(signal)
   try {
     await held('mousePressed', start)
     await during?.((point) => held('mouseMoved', point))
     checkAbort(signal)
   } catch (err) {
-    const released = letGo().catch(() => {}) // 松开失败不盖过原来的错误
+    const released = letGo().catch(() => {}).then(() => { // 松开失败不盖过原来的错误
+      if (releasing.get(tabId) === released) releasing.delete(tabId)
+    })
+    releasing.set(tabId, released)
     if (signal?.aborted) await released // 没中止就不等：页面卡死时不能拖住报错
     throw err
   }
@@ -130,7 +138,7 @@ export function click(tabId, x, y, button = 'left', count = 1, modifiers = 0, be
         await pressed(tabId, [x, y], [x, y], { button, modifiers: mods, clickCount: i }, signal)
       }
     },
-    () => domClick(tabId, x, y, button, count, before),
+    () => domClick(tabId, x, y, button, count, before, signal),
   )
 }
 

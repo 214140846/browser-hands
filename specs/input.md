@@ -23,12 +23,12 @@
 
 | 模块 | 导出 | 签名 | 本模块依赖它的什么 |
 |---|---|---|---|
-| `./debugger.js` | `send` | `(tabId: number, method: string, params?: object) => Promise<any>` | 发 CDP 命令；按需自动挂调试器。挂不上时 reject 一个 `code === 'debugger_attach_failed'` 的错误；其他失败 reject 其他错误 |
+| `./debugger.js` | `send` | `(tabId: number, method: string, params?: object, timeoutMs = 30000) => Promise<any>` | 发 CDP 命令；按需自动挂调试器。挂不上时 reject 一个 `code === 'debugger_attach_failed'` 的错误；其他失败 reject 其他错误 |
 | `./keys.js` | `KEYS` | `Record<string, KeyDef>`，键为小写键名 | 按键名查键定义（见下） |
 | `./keys.js` | `MAC_COMMANDS` | `Record<string, string \| string[]>`，键为小写的整串组合键（如 `ctrl+a`） | Mac 上组合键要附带的编辑命令名 |
 | `./errors.js` | `withTimeout` | `(promise, ms, makeError) => Promise` | 按下期间单条命令的 30 秒上限 |
 | `./abort.js` | `checkAbort` | `(signal?: AbortSignal) => void` | 信号已中止时同步抛 `code === 'stopped'` 的 Error，否则什么都不做 |
-| `./dom-input.js` | `domClick` | `(tabId, x, y, button, count, before?) => Promise<unknown>`；内部会先调 `before` | 点击兜底 |
+| `./dom-input.js` | `domClick` | `(tabId, x, y, button, count, before?, signal?) => Promise<unknown>`；内部会先调 `before`；每次按下之后查 `signal`，已中止就抛 `stopped`，不再松开和点击 | 点击兜底 |
 | `./dom-input.js` | `domHover` | `(tabId, x, y) => Promise<unknown>` | 悬停兜底 |
 | `./dom-input.js` | `domWheel` | `(tabId, x, y, deltaX, deltaY) => Promise<unknown>` | 滚轮兜底 |
 | `./dom-input.js` | `domText` | `(tabId, text) => Promise<unknown>` | 输入文字 / 插入文字兜底 |
@@ -99,13 +99,19 @@
 |---|---|
 | 事件序列 | 等上一条命令执行完（最多 10 分钟），再依次发：按下处的 `mouseMoved`（`buttons` 0）、(-1, -1) 的 `mouseReleased`（按键名不变，`buttons` 0） |
 | 结果（真 Chromium） | 目标和它的容器收不到 `mouseup` / `click`；元素不停在 `:active`；下一次正常点击有效。覆盖按钮、链接、右键、捕获指针的元素、跨站 iframe |
+| 命令上限 | 按下和按住移动的命令交给 `send` 的上限要远大于 30 秒，否则弹窗开着时就会发出松开。对调用方仍是 30 秒报 `cdp_timeout` |
 | 信号已中止 | 松开发完后抛 `code === 'stopped'`；命令本身出错时抛原错误 |
 | 信号没中止、命令出错（如 30 秒无响应的 `cdp_timeout`） | 立即抛原错误，松开在后台完成 |
+| 松开还没做完时，同一标签又要按下（点击或拖拽） | 先等松开做完再按下，最多 30 秒，超时报 `cdp_timeout`、不按下 |
 | 松开本身失败 | 忽略，不盖过原来的错误 |
 
 为什么是这三步：弹窗开着时发出的松开会被 Chrome 丢掉，所以要等。少了移动，跨站 iframe 里的元素停在按下状态，捕获指针的元素仍会收到 `click`。
 
 不能消除的影响：外层文档根元素（`<html>`）会收到一次 `mouseup` / `click`，监听整个文档「点外面就关闭」的菜单可能因此关闭。
+
+用户点 OK 时也一样：被打断的点击不会补上，调用方要先读页面，需要时再点一次。
+
+挂不上调试器时收不到弹窗事件，信号不会中止，这条规则不起作用。
 
 ### hover
 
@@ -204,7 +210,7 @@ Mac 上附带编辑命令的来由：macOS 版 Chrome 收到合成按键时不�
 
 | 调用 | 兜底 | 入参 |
 |---|---|---|
-| `click(t, x, y, button, count, modifiers, before, signal)` | `domClick` | `(t, x, y, button, count, before)`，修饰位丢弃（页面内模拟不支持）；`signal` 不传（一段脚本一次跑完，中途停不下来）；`button` / `count` 缺省同第 1 节 |
+| `click(t, x, y, button, count, modifiers, before, signal)` | `domClick` | `(t, x, y, button, count, before, signal)`，修饰位丢弃（页面内模拟不支持）；`button` / `count` 缺省同第 1 节 |
 | `hover(t, x, y)` | `domHover` | 原样 |
 | `wheel(t, x, y, dx, dy)` | `domWheel` | 原样 |
 | `type(t, text)` / `insertText(t, text)` | `domText` | `(t, text)` |

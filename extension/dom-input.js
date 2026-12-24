@@ -1,6 +1,7 @@
 // 调试器实在挂不上时的兜底：在页面里派发模拟事件（isTrusted 为 false，部分网站不认）。
 // 参考老版 extension/lib/driver.js 的 domHover / domFill / domKey / scroll 思路。
 import { KEYS } from './keys.js'
+import { checkAbort } from './abort.js'
 import { INJECT_TIMEOUT_MS, pageLoadingError, withTimeout } from './errors.js'
 
 function pageOp(op, a) {
@@ -19,19 +20,21 @@ function pageOp(op, a) {
   }
   const mouse = (el, type, x, y, extra = {}) =>
     el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y, ...extra }))
-  if (op === 'click') {
+  if (op === 'press') {
     const el = at(a.x, a.y)
-    const button = a.button === 'right' ? 2 : 0
-    mouse(el, 'mousemove', a.x, a.y)
-    for (let i = 1; i <= a.count; i++) {
-      mouse(el, 'mousedown', a.x, a.y, { button, detail: i })
-      mouse(el, 'mouseup', a.x, a.y, { button, detail: i })
-      if (button === 2) mouse(el, 'contextmenu', a.x, a.y, { button })
-      else {
-        el.focus?.()
-        mouse(el, 'click', a.x, a.y, { detail: i })
-        if (i === 2) mouse(el, 'dblclick', a.x, a.y, { detail: 2 })
-      }
+    window.__jevPressed = el // 松开时用同一个元素
+    if (a.nth === 1) mouse(el, 'mousemove', a.x, a.y)
+    mouse(el, 'mousedown', a.x, a.y, { button: a.button, detail: a.nth })
+    if (a.button === 0) el.focus?.()
+  } else if (op === 'release') {
+    const el = window.__jevPressed
+    delete window.__jevPressed
+    if (!el) return // 页面已经换了
+    mouse(el, 'mouseup', a.x, a.y, { button: a.button, detail: a.nth })
+    if (a.button === 2) mouse(el, 'contextmenu', a.x, a.y, { button: 2 })
+    else {
+      mouse(el, 'click', a.x, a.y, { detail: a.nth })
+      if (a.nth === 2) mouse(el, 'dblclick', a.x, a.y, { detail: 2 })
     }
   } else if (op === 'hover') {
     const el = at(a.x, a.y)
@@ -69,9 +72,15 @@ function pageOp(op, a) {
 const run = (tabId, op, a) =>
   withTimeout(chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: pageOp, args: [op, a] }), INJECT_TIMEOUT_MS, pageLoadingError)
 
-export async function domClick(tabId, x, y, button, count, before) {
+// 按下和松开分两次注入：按下可能让页面弹窗，写在一段脚本里的话，弹窗一关就会接着点下去
+export async function domClick(tabId, x, y, button, count, before, signal) {
   await before?.()
-  return run(tabId, 'click', { x, y, button, count })
+  for (let nth = 1; nth <= count; nth++) {
+    const step = { x, y, button: button === 'right' ? 2 : 0, nth }
+    await run(tabId, 'press', step)
+    checkAbort(signal)
+    await run(tabId, 'release', step)
+  }
 }
 export const domHover = (tabId, x, y) => run(tabId, 'hover', { x, y })
 export const domWheel = (tabId, x, y, dx, dy) => run(tabId, 'wheel', { x, y, dx, dy })

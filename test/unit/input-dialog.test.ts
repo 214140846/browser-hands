@@ -5,8 +5,11 @@ import { chromium, type Browser, type CDPSession, type Frame, type Page } from '
 
 setDefaultTimeout(30_000)
 let cdp: CDPSession
+let domFrame: Frame
+let setMode: (mode: string) => void
 ;(globalThis as any).chrome = {
-  storage: { local: { get: async () => ({}) }, onChanged: { addListener() {} } },
+  storage: { local: { get: async () => ({}) }, onChanged: { addListener: (f: any) => (setMode = (newValue) => f({ clickMode: { newValue } }, 'local')) } },
+  scripting: { executeScript: async ({ func, args }: any) => [{ result: await domFrame.evaluate(`(${func})(...${JSON.stringify(args)})`) }] },
   runtime: { getPlatformInfo: async () => ({ os: 'linux' }) },
 }
 mock.module('../../extension/debugger.js', () => ({ send: (_tab: number, method: any, params: any) => cdp.send(method, params) }))
@@ -84,6 +87,20 @@ describe('弹窗打断鼠标操作', () => {
     await frame.evaluate('void (armed = true)')
     expect(await codeOf(click(1, ...(await at(frame, 'pay')), 'left', 1, 0, undefined, signal))).toBe('stopped')
     await expectUntouched(page, frame)
+  })
+
+  test.each(['press', 'blur'])('页面内模拟点击时弹窗（%s）', async (kind) => {
+    const { page, frame, signal } = await setup(false)
+    domFrame = frame
+    if (kind === 'blur') await frame.focus('#first')
+    await frame.evaluate('void (armed = true)')
+    setMode('dom')
+    try {
+      expect(await codeOf(click(1, ...(await at(frame, 'pay')), 'left', 2, 0, undefined, signal))).toBe('stopped')
+      await expectUntouched(page, frame)
+    } finally {
+      setMode('debugger')
+    }
   })
 
   test.each(['pay', 'link'])('拖拽起点按下时弹窗：%s', async (id) => {

@@ -224,19 +224,28 @@ const cancelDialog = async (text: string) => {
 }
 const log = () => page().evaluate(() => (window as any).log.splice(0))
 
-test.each([['press', 'left_click'], ['blur', 'left_click'], ['press', 'left_click_drag']])('弹窗（%s）打断 %s：点 Cancel 后按钮没有被点到，下一次点击正常', async (armed, action) => {
+test.each([
+  ['press', 'left_click', 0, 'debugger'],
+  ['blur', 'left_click', 0, 'debugger'],
+  ['press', 'left_click_drag', 0, 'debugger'],
+  ['press', 'left_click', 31000, 'debugger'], // 超过单条命令的 30 秒上限才应答
+  ['press', 'left_click', 0, 'dom'],
+] as const)('弹窗（%s）打断 %s：等 %i 毫秒点 Cancel，按钮没有被点到，下一次点击正常（%s）', async (armed, action, waitMs, clickMode) => {
+  await sw().evaluate((m) => chrome.storage.local.set({ clickMode: m }), clickMode)
   await dialogPage(armed)
   const ref = await refOf('button "付款"')
   const b = await page().evaluate(() => { const r = document.getElementById('pay')!.getBoundingClientRect(); return [r.x + 10, r.y + 10] })
   await comp({ action: 'screenshot' }) // 坐标以截图为准
   const r = await comp(action === 'left_click' ? { action, ref } : { action, start_coordinate: b, coordinate: [b[0] + 5, b[1]] })
   expect(r.err).toBe(true)
+  await Bun.sleep(waitMs)
   await cancelDialog(r.text)
-  await until(() => page().evaluate(() => !document.querySelector('#pay:active')))
   expect(await log()).toEqual([`${armed}=false`])
-  expect((await comp({ action: 'left_click', ref })).err).toBe(false)
+  expect((await comp({ action: 'left_click', ref })).err).toBe(false) // 不等待：后台的松开不能搅乱它
   expect(await log()).toEqual(['click', 'card'])
-}, 60000)
+  expect(await page().evaluate(() => !document.querySelector('#pay:active'))).toBe(true)
+  await sw().evaluate(() => chrome.storage.local.remove('clickMode'))
+}, 90000)
 
 test('切手机尺寸时弹窗：应答后模拟仍在', async () => {
   await dialogPage('resize')

@@ -39,6 +39,7 @@ beforeEach(() => {
   state.dom.length = 0
   state.failWith = undefined
   state.onSend = undefined
+  state.delay = undefined
   fake.fireStorage({ clickMode: { newValue: 'debugger' } }, 'local')
 })
 
@@ -130,6 +131,25 @@ describe('click（调试器路径）', () => {
     state.onSend = (c) => { if (c.params.type === 'mousePressed') ac.abort() }
     expect((await errOf(click(T, 5, 5, 'right', 2, 0, undefined, ac.signal)))?.code).toBe('stopped')
     expectLetGo('right', 5, 5)
+  })
+
+  test('按下和按住移动的命令上限远大于 30 秒：弹窗很久才应答时，不能趁它开着就松开', async () => {
+    await click(T, 5, 5)
+    await drag(T, [0, 0], [10, 10])
+    const held = sent(MOUSE).filter((c) => c.params.buttons)
+    expect(held.length).toBeGreaterThan(2)
+    for (const c of held) expect(c.ms).toBeGreaterThanOrEqual(600000)
+  })
+
+  test('上一次的松开还没做完时又点击：等它做完再按下', async () => {
+    const boom = new Error('gone')
+    state.failWith = (c) => (c.params.type === 'mousePressed' ? boom : undefined)
+    state.delay = (c) => (c.params.x === 9 ? undefined : Bun.sleep(20)) // 上一次的松开很慢
+    expect(await errOf(click(T, 5, 5))).toBe(boom)
+    state.failWith = undefined
+    await click(T, 9, 9)
+    const ev = mouse().filter((e) => e.type !== 'mouseMoved').map((e) => [e.type, e.x])
+    expect(ev).toEqual([['mousePressed', 5], ['mouseReleased', -1], ['mousePressed', 9], ['mouseReleased', 9]])
   })
 
   test('按下出错：原错误透传，仍在视口外松开', async () => {
