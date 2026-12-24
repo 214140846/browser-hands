@@ -401,6 +401,7 @@
   const DATE_LIKE = new Set(['date', 'time', 'datetime-local', 'month', 'week'])
   const fail = (errorCode, error) => ({ error, errorCode })
   const CHECK_WAIT_MS = 800
+  const CHECK_WAIT_HIDDEN_MS = 3000 // 后台标签里 Chrome 把计时器放慢到每秒一次，页面更新也跟着变慢
   const CHECK_POLL_MS = 50
 
   function fireInputChange(el) {
@@ -442,7 +443,7 @@
       el.focus()
       if (el.checked !== target) el.click()
       // 受控组件常在点击之后才异步改勾选状态，立刻判断会误报「页面拦了」
-      const until = performance.now() + CHECK_WAIT_MS
+      const until = performance.now() + (document.hidden ? CHECK_WAIT_HIDDEN_MS : CHECK_WAIT_MS)
       while (el.checked !== target && el.isConnected && performance.now() < until) await new Promise((r) => setTimeout(r, CHECK_POLL_MS))
       if (!el.isConnected) return fail('ref_stale', 'The page replaced the ' + kind + ' after it was clicked. Read the page again to see its state before clicking it again.')
       if (el.checked !== target) return fail('input_invalid', 'The page prevented changing the ' + kind + '.')
