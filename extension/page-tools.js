@@ -236,7 +236,7 @@ export async function resizeWindow(p) {
   if (Math.abs(win.width - width) > 1) {
     throw fail('resize_not_applied', `The browser window is now ${actual}, not the requested ${width}x${height}: the screen or Chrome limits the window width.`)
   }
-  const later = tab.active ? '' : ' This tab is in the background: the page keeps its old layout until it is next rendered, for example by a screenshot.'
+  const later = tab.active ? '' : ' This tab is in the background, so its page may keep the old width. A screenshot does not update it. Check innerWidth before you rely on the layout.'
   return { tabId, output: `The browser window is now ${actual} (requested ${width}x${height}). The page viewport is smaller than the window.${later}` }
 }
 

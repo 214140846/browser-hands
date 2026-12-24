@@ -9,7 +9,7 @@ type PageReply = { output?: unknown; error?: string; errorCode?: string }
 export function makeFakes() {
   const state = {
     // chrome
-    tabs: new Map<number, { url?: string; windowId?: number }>(),
+    tabs: new Map<number, { url?: string; windowId?: number; active?: boolean }>(),
     tabGets: [] as number[],
     actualWidth: undefined as number | undefined, // Chrome 夹住后的窗口宽度
     emulations: [] as any[],
