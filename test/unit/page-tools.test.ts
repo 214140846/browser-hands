@@ -426,6 +426,13 @@ describe('resizeWindow', () => {
     expect(r.tabId).toBe(TAB)
     expect(r.output).toContain('900x700')
   })
+  test('改窗口后按标签是否在前台给提示：后台标签要先读 innerWidth，前台不提示', async () => {
+    const size = { width: 900, height: 700, tabId: TAB }
+    f.state.tabs.set(TAB, { windowId: 3, active: false })
+    expect((await resizeWindow(size)).output).toContain('A screenshot does not update it. Check innerWidth')
+    f.state.tabs.set(TAB, { windowId: 3, active: true })
+    expect((await resizeWindow(size)).output).not.toContain('innerWidth')
+  })
   test('窗口到不了要求的宽度 → resize_not_applied，含实际宽度，不报成功', async () => {
     tab(3)
     f.state.actualWidth = 1710
