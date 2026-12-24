@@ -288,6 +288,8 @@ graph TD
 **Same names and arguments as Claude in Chrome (16):**
 `tabs_context_mcp`, `tabs_create_mcp`, `tabs_close_mcp`, `read_page`, `get_page_text`, `find`, `computer`, `form_input`, `navigate`, `resize_window`, `javascript_tool`, `read_console_messages`, `read_network_requests`, `file_upload`, `upload_image`, `gif_creator`
 
+`resize_window` also emulates a mobile viewport: a width of 768 or less applies to that one tab (`innerWidth`, `matchMedia`, media queries, touch detection) and leaves your window alone. `reset: true` turns it off.
+
 **Browser Hands additions (11):**
 
 | Tool | What it does |

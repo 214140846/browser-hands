@@ -97,6 +97,14 @@ const tabsContext: Handler = async (c, a) => {
   if (Object.keys(p).length) await plug(c, 'tabs_context_mcp', p)
   return { text: '', tabs: {} }
 }
+// 用新方法名发给插件：0.2.6 之前的插件不会模拟，却会改掉真实窗口并回「成功」
+const forwardViewport = forward('set_viewport')
+const resizeWindow: Handler = (c, a) =>
+  forwardViewport(c, a).catch((e) => {
+    if (msgOf(e).startsWith('unknown_method'))
+      throw new Error('unknown_method: the browser extension is too old for mobile emulation, so nothing was resized. Ask the user to click Reload on Browser Hands at chrome://extensions, then call resize_window again. Do not switch to a CDP connection or another browser.')
+    throw e
+  })
 const tabsCloseGroup: Handler = async (c) => {
   const r = await plug(c, 'tabs_close_group', {}).catch((e) => {
     if (msgOf(e).startsWith('unknown_method'))
@@ -256,9 +264,14 @@ const DEFS: Record<string, Def> = {
     },
   },
   resize_window: {
-    desc: 'Resize the browser window that contains the tab, e.g. to test a responsive layout or fit a screenshot size.',
-    shape: { width: num.describe('Width in pixels.'), height: num.describe('Height in pixels.'), tabId: tabId.describe('Tab whose window is resized.') },
-    run: forward('resize_window'),
+    desc: 'Test mobile and responsive layouts, or resize the window. A width of 768 or less turns on mobile emulation for this tab only: innerWidth, matchMedia, CSS media queries and touch detection behave as on a screen of that size, and screenshots, clicks and page reads keep working. The real window does not change, and it also works in a background tab. This is all you need for mobile testing: do not connect to a CDP debugging port or launch another browser. The result reports the viewport measured in the page and is an error if the size did not take effect. Emulation stays on across navigation until you pass reset: true, ask for a larger width, or close the tab. A width above 768 resizes the real browser window.',
+    shape: {
+      width: num.optional().describe('Width in CSS pixels, e.g. 375 or 390 for a phone, 768 for a tablet. Required unless reset is true.'),
+      height: num.optional().describe('Height in CSS pixels, e.g. 812. Required unless reset is true.'),
+      reset: bool.optional().describe('Turn mobile emulation off for this tab. Width and height are ignored.'),
+      tabId: tabId.describe('Tab to emulate, or whose window is resized.'),
+    },
+    run: resizeWindow,
     batch: true,
   },
   javascript_tool: {
@@ -365,7 +378,7 @@ const DEFS: Record<string, Def> = {
 }
 
 // ---------- 服务器与通用流程 ----------
-const SERVER_VERSION = '0.2.5'
+const SERVER_VERSION = '0.2.6'
 const server = new McpServer({ name: 'thundermcp', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
 const hinter = makeHinter()
 let sessionId = ''

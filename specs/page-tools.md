@@ -1,6 +1,6 @@
 # page-tools 模块规格
 
-负责四个工具的扩展侧执行：`javascript_tool`（在页面里跑一段代理写的脚本并把结果脱敏后返回）、`resize_window`（改标签所在窗口的尺寸）、`file_upload`（把调用方送来的文件内容塞进页面上的文件输入框）、`upload_image`（把本会话截过的图塞进文件输入框，或拖放到页面某处）；外加 `upload_stash`，用来分段接收大文件。另导出一个纯函数，对任意 JSON 值做脱敏与截短。
+负责四个工具的扩展侧执行：`javascript_tool`（在页面里跑一段代理写的脚本并把结果脱敏后返回）、`resize_window`（窄宽度模拟移动端视口，其余改标签所在窗口的尺寸）、`file_upload`（把调用方送来的文件内容塞进页面上的文件输入框）、`upload_image`（把本会话截过的图塞进文件输入框，或拖放到页面某处）；外加 `upload_stash`，用来分段接收大文件。另导出一个纯函数，对任意 JSON 值做脱敏与截短。
 
 ## 1. 冻结的导出签名
 
@@ -8,7 +8,7 @@
 |---|---|---|
 | `filterValue` | `v: unknown` | 脱敏后的值（JSON 可表示的值） |
 | `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: string }>` |
-| `resizeWindow` | `p: { width?: unknown, height?: unknown, tabId?: unknown }` | `Promise<{ tabId: number, output: string }>` |
+| `resizeWindow` | `p: { width?: unknown, height?: unknown, reset?: unknown, tabId?: unknown }` | `Promise<{ tabId: number, output: string }>` |
 | `uploadStash` | `p: { key?: unknown, data?: unknown }` | `Promise<{}>`（空对象） |
 | `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
 | `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
@@ -34,9 +34,10 @@
 | `./frames.js` | `locateRef` | `(tabId: number, ref: string) => Promise<[number, number]>` | 元素中心点（主页面视口 CSS 像素）；找不到时 reject |
 | `./screenshot.js` | `getImage` | `(session: string, id: string) => { base64: string, format: string } \| undefined` | 按会话名 + 图片 id 取缓存的截图；`format` 实际为 `'png'` 或 `'jpeg'` |
 | `./screenshot.js` | `toViewport` | `(tabId: number, point: [number, number], action: string) => [number, number]` | 截图坐标换成视口坐标；越界时同步抛错（`code: 'coordinate_out_of_bounds'`），本模块原样透传 |
+| `./viewport.js` | `emulateViewport` / `clearViewport` | 见 `specs/viewport.md` | 开启并返回实测值 / 关闭 |
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定操作哪个标签（调用方给了 `tabId` 就用它，否则用会话主标签） |
 
-用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`。它们 reject 时原样透传。
+用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传。
 
 ### 与页面脚本的约定（page-scan 提供的页内函数）
 
@@ -180,19 +181,25 @@
 
 ## 6. resizeWindow
 
-不经 `resolveTabId`，只认参数里的 `tabId`；同步部分只做校验。
+不经 `resolveTabId`，只认参数里的 `tabId`。`width` 不超过 768 时模拟视口，不动真实窗口；超过 768 时改真实窗口。
 
-合法域：`width` 是有限的 number 且 1 ≤ `width` ≤ 7680；`height` 是有限的 number 且 1 ≤ `height` ≤ 4320；`tabId` 为真值。
+合法域：`width` 是有限的 number 且 1 ≤ `width` ≤ 7680；`height` 是有限的 number 且 1 ≤ `height` ≤ 4320；`tabId` 为真值。宽高向下取整。`reset: true` 时不看宽高。
 
 | 情形 | 结果 |
 |---|---|
 | `width` / `height` 缺省、不是 number（如字符串 `'800'`）、非有限数、小于 1 | `invalid_params` |
 | `width` / `height` 超过上限 | `invalid_params`，message 含 `7680x4320` |
-| `tabId` 缺省或为假值（即使有会话主标签） | `invalid_params` |
-| 标签没有 `windowId` | 失败，code 不约束 |
-| 合法 | `chrome.windows.update(该标签的 windowId, { width: ⌊width⌋, height: ⌊height⌋ })` |
+| `tabId` 缺省或为假值（即使有会话主标签、即使 `reset: true`） | `invalid_params` |
+| `reset: true` | `clearViewport(tabId)`，`output` 说明之前是否开着 |
+| 宽度 ≤ 768 | `emulateViewport(tabId, 宽, 高)`；失败原样透传。`output` 含 `Mobile emulation is ACTIVE`、实测的 `innerWidth` / `innerHeight` / `matchMedia`、不需要 CDP、怎么关闭；页面没有 viewport 标签（且不是 `about:blank`）时多一行提示 |
+| 宽度 > 768 | 先 `clearViewport(tabId)`，再 `chrome.windows.update(该标签的 windowId, { width, height })`，然后 `chrome.windows.get` 读实际尺寸 |
+| 窗口实际宽度与要求差 1 像素以上 | `resize_not_applied`，message 含实际尺寸 |
+| 窗口宽度符合 | `output` 含实际尺寸 `{宽}x{高}`；标签不在前台时说明页面要等下次渲染才重排 |
+| 宽度 > 768，标签没有 `windowId` | 失败，code 不约束 |
 
-所有参数错误都在读标签之前报出。成功返回 `{ tabId, output }`，`output` 含 `{⌊width⌋}x{⌊height⌋}`（如 `900x700`，小写 `x`），其余自定。
+所有参数错误都在读标签之前报出。成功返回 `{ tabId, output }`。
+
+768 来由：平板竖屏宽度，也是最常见的移动端断点上限。Chrome 真实窗口有最小宽度（2026-12 实测某窗口请求 375 只到 626），后台标签在窗口变化后也不重排，所以窄宽度不能靠改窗口。
 
 常量来由：7680 × 4320 是 8K UHD（ITU-R BT.2020 / SMPTE ST 2036-1 定义的 7680×4320），作为窗口尺寸的合理上限，防止误传巨大数值。
 

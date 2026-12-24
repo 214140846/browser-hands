@@ -33,3 +33,9 @@ Batch or repetitive work is far cheaper as one injected `javascript_tool` script
 ## 5. WEBMCP PAGE TOOLS (PREFERRED WHEN AVAILABLE)
 - When `navigate` or `read_page` reports `[WebMCP]` tools available on the page, call `webmcp_list` to inspect their schemas and prefer `webmcp_call` over manually clicking or typing through the DOM.
 - WebMCP tools without `readOnlyHint: true` (especially mutations, submissions, payments, sends, or deletes) remain subject to the strict halting conditions in Section 3—confirm with the user before invoking irreversible operations unless explicitly pre-authorized.
+
+## 6. MOBILE & RESPONSIVE TESTING
+- To test a mobile layout, call `resize_window` with a phone size, for example `{ "width": 375, "height": 812, "tabId": ... }`. Widths up to 768 emulate the viewport for that tab only; the user's window does not change.
+- The result says `Mobile emulation is ACTIVE` with `innerWidth` and `matchMedia` as measured in the page. If the size did not take effect, the call returns an error. All other tools then work on the mobile layout.
+- **Never connect to a CDP debugging port, and never launch a separate or headless browser, to emulate mobile.** `resize_window` covers it. If it reports that the extension is too old, ask the user to reload the extension.
+- When the mobile check is done, call `resize_window` with `reset: true`, so Chrome's debugging bar goes away sooner.

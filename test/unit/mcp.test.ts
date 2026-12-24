@@ -129,7 +129,7 @@ const EXPECT: Record<string, { props: Record<string, any>; required: string[] }>
   form_input: { props: { ref: STR, value: { type: ['string', 'boolean', 'number'] }, tabId: NUM }, required: ['ref', 'value', 'tabId'] },
   navigate: { props: { url: STR, tabId: NUM, force: BOOL }, required: ['url', 'tabId'] },
   browser_batch: { props: { actions: { type: 'array', items: { type: 'object', required: ['name', 'input'], props: { name: STR, input: { type: 'object' } } } } }, required: ['actions'] },
-  resize_window: { props: { width: NUM, height: NUM, tabId: NUM }, required: ['width', 'height', 'tabId'] },
+  resize_window: { props: { width: NUM, height: NUM, reset: BOOL, tabId: NUM }, required: ['tabId'] },
   javascript_tool: { props: { action: STR, text: STR, tabId: NUM }, required: ['action', 'text', 'tabId'] },
   read_console_messages: { props: { tabId: NUM, onlyErrors: BOOL, clear: BOOL, pattern: STR, limit: NUM, jsonKeys: { type: 'array', items: STR } }, required: ['tabId'] },
   read_network_requests: { props: { tabId: NUM, urlPattern: STR, clear: BOOL, limit: NUM }, required: ['tabId'] },
@@ -363,7 +363,6 @@ describe('带 output 的动作', () => {
     ['form_input', { ref: 'ref_1', value: 'v', tabId: 5 }],
     ['navigate', { url: 'x.test', tabId: 5, force: true }],
     ['javascript_tool', { action: 'javascript_exec', text: '1+1', tabId: 5 }],
-    ['resize_window', { width: 800, height: 600, tabId: 5 }],
     ['read_console_messages', { tabId: 5, onlyErrors: true, pattern: 'x', limit: 3, clear: true, jsonKeys: ['a'] }],
     ['read_network_requests', { tabId: 5, urlPattern: '/api', limit: 3, clear: false }],
     ['upload_image', { imageId: 'img', ref: 'ref_3', tabId: 5, filename: 'a.png' }],
@@ -384,6 +383,22 @@ describe('带 output 的动作', () => {
       expect(r.content.every((c) => c.type === 'text')).toBe(true)
     })
   }
+  test('resize_window：以 set_viewport 发给插件，参数原样，结果 = output + 标签块', async () => {
+    S.replies.set('set_viewport', { output: 'EMULATED', tabId: 4711 })
+    const args = { width: 375, height: 812, tabId: 5 }
+    const r = await call('resize_window', args)
+    expect(S.calls[0]).toMatchObject({ method: 'set_viewport', params: args })
+    expect(text(r)).toContain('EMULATED')
+    expect(hasTabBlock(text(r))).toBe(true)
+  })
+  test('resize_window：旧版插件 → 错误，提示重新加载，不让 agent 改走 CDP，也不发 resize_window', async () => {
+    S.replies.set('set_viewport', new Error('unknown_method: no handler registered for "set_viewport"'))
+    const r = await call('resize_window', { width: 375, height: 812, tabId: 5 })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^unknown_method/)
+    for (const s of ['chrome://extensions', 'Do not switch to a CDP']) expect(text(r)).toContain(s)
+    expect(methods()).not.toContain('resize_window')
+  })
   test('computer 带 base64Image：文字块之后多一个图片块', async () => {
     S.replies.set('computer', { output: 'shot', tabId: 4711, base64Image: 'QUJD', imageFormat: 'png' })
     const r = await call('computer', { action: 'screenshot', tabId: 1 })
@@ -985,11 +1000,11 @@ describe('插件版本过旧提醒（tabs_context_mcp）', () => {
     S.pluginVersion = '0.1.2'
     const t = text(await call('tabs_context_mcp', {}))
     expect(t).toContain('0.1.2')
-    expect(t).toContain('0.2.5')
+    expect(t).toContain('0.2.6')
     expect(t).toContain('chrome://extensions')
   })
   test('版本相等、更高、缺失：无提醒；其他工具旧版也不提醒', async () => {
-    for (const v of ['0.2.5', '0.10.0', '1.0.0', undefined]) {
+    for (const v of ['0.2.6', '0.10.0', '1.0.0', undefined]) {
       S.pluginVersion = v
       expect(text(await call('tabs_context_mcp', {}))).not.toContain('chrome://extensions')
     }

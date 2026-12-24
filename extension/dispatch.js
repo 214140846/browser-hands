@@ -22,6 +22,7 @@ import { toViewport, screenshot, zoom, cacheImage, beginBatch, endBatch } from '
 import { readConsole, readNetwork } from './logs.js'
 import { findAi } from './find-ai.js'
 import { javascriptTool, fileUpload, uploadImage, resizeWindow, uploadStash } from './page-tools.js'
+import { withViewport } from './viewport.js'
 import { webmcpList, webmcpCall, peekTools, formatHint } from './webmcp.js'
 
 export const PROTOCOL_VERSION = 1
@@ -508,6 +509,7 @@ const METHODS = {
   read_console_messages: [O, (p, s) => readConsole(p, s, undefined)],
   read_network_requests: [O, (p, s) => readNetwork(p, s, undefined)],
   resize_window: [O, (p) => resizeWindow(p)],
+  set_viewport: [O, (p) => resizeWindow(p)], // 新 server 用这个名字：旧插件不认识它，会明确报错而不是假装成功
   upload_stash: [O, (p) => uploadStash(p)],
   find_ai: [O, (p) => findAi(p)],
 }
@@ -535,7 +537,9 @@ export async function handle(method, params, sessionId) {
     const call = trackCall(sessionId, tab)
     try {
       call.stopped.catch(() => {})
-      const job = (async () => run(params, s, kind.guard ? await startGuard(tab) : undefined, call.signal, sessionId))()
+      const start = async () => run(params, s, kind.guard ? await startGuard(tab) : undefined, call.signal, sessionId)
+      // jev_task_guard 会一直等到任务结束，不能让它占着调试器
+      const job = kind.tab && method !== 'jev_task_guard' ? withViewport(tab, () => (checkAbort(call.signal), start())) : start() // 恢复模拟要等几秒，期间可能已被 Stop
       job.catch(() => {})
       return await Promise.race([job, call.stopped])
     } finally {
