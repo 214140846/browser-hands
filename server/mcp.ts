@@ -127,7 +127,8 @@ const tabsClose: Handler = async (c, a) => {
 }
 const readPage: Handler = async (c, a) => {
   const r = await plug(c, 'read_page', a)
-  return { text: withWebMcpHint(`${r.pageContent}\n\nViewport: ${r.viewport?.width}x${r.viewport?.height}`, r?.webmcpHint), tabs: { exec: r.tabId } }
+  const more = r.offscreen > 0 ? `\nNot listed: ${r.offscreen} more interactive element(s) outside the viewport. Scroll to them, or use filter=all.` : ''
+  return { text: withWebMcpHint(`${r.pageContent}\n\nViewport: ${r.viewport?.width}x${r.viewport?.height}${more}`, r?.webmcpHint), tabs: { exec: r.tabId } }
 }
 const pageText: Handler = async (c, a) => {
   const r = await plug(c, 'get_page_text', a)

@@ -67,7 +67,7 @@
 | `./frames.js` | `scanAll` | `(tabId, args: unknown[]) => Promise<{ frameId: number, result: ScanResult }[]>` | 每个 frame 扫一次页面，主 frame（`frameId` 0）在最前 |
 | `./frames.js` | `inPage` | `(tabId, op: string, args: unknown[], frameId?: number) => Promise<any>` | 在指定 frame（缺省主 frame）里调页内函数 |
 | `./frames.js` | `callOnRef` | `(tabId, ref: string, op: string, args: unknown[]) => Promise<any>` | 在 `ref` 所属 frame 里调页内函数 `op`，第一个实参由它换成本地编号 |
-| `./frames.js` | `locateRef` | `(tabId, ref: string) => Promise<[number, number]>` | 把元素滚到视野中并返回其中心点（主页面视口像素）；找不到时 reject |
+| `./frames.js` | `locateRef` | `(tabId, ref: string, opts?: { scrollOnly?: boolean }) => Promise<[number, number]>` | 把元素滚到视野中并返回其中心点（主页面视口像素）；找不到时 reject。元素没有可见区域时 reject `element_not_visible`，给了 `scrollOnly: true` 时不为此报错 |
 | `./screenshot.js` | `toViewport` | `(tabId, point: [number, number], action: string) => [number, number]`，同步 | 把代理看到的截图坐标换成视口坐标；越界等同步抛错，本模块原样透传 |
 | `./screenshot.js` | `screenshot` | `(tabId, scale: unknown, guard: Guard) => Promise<{ base64: string, format: 'png' \| 'jpeg', width, height, frameWidth, frameHeight }>` | 截整个视口；`width`/`height` 是返回图尺寸，`frameWidth`/`frameHeight` 是视口帧尺寸 |
 | `./screenshot.js` | `zoom` | `(tabId, region: unknown, scale: unknown, guard: Guard) => Promise<{ base64, format, width, height }>` | 截指定区域；区域是否合法由它判断 |
@@ -249,6 +249,7 @@
 | 子 frame 结果带 `error`，或 `pageContent` 为空串 | 整个跳过，不出现标题行，也不出现它的任何内容 |
 | 紧凑清单 `compact`（每行行首是 `ref_`） | 各 frame 的清单按「主 frame 在前」用单个换行拼接（主 frame 没有清单而子 frame 有时，不带前导换行）；子 frame 每一行行首的 `ref_` 前加 `f<frameId>:`。主 frame 以外的其他字段（如 `viewport`）都取主 frame 的 |
 | 带 `ref_id` | 只扫那个编号所在的 frame：`inPage(tabId, 'scan', [选项], frameId)`，`选项.refId` 为 `parseRef(ref_id).ref`（本地编号）。不调用 `scanAll`。结果里 `pageContent` 的编号经 `prefixRefs` 加上所在 frame 的前缀；`compact` 存在且 `frameId` 非 0 时，同样把每行行首 `ref_` 改成 `f<frameId>:ref_`；`frameId` 为 0 时都不加前缀。结果带 `error` → 同上抛错（`code` 取 `errorCode`，如 `ref_stale`） |
+| 视口外的数量 | 各 frame 结果里 `offscreen` 之和大于 0 → 结果带 `offscreen`（该和）；否则没有这个字段 |
 | 链接脱敏 | 最终 `pageContent`（含所有子 frame 部分）里，每个链接地址属性（形如 `href="…"`）的值被替换为 `redactUrl(值)`；只有该属性值被脱敏，值的边界（含引号、空白的特殊写法）不约束，其余文字原样。`compact` 里的内容不做此替换（页面脚本的紧凑清单不含属性值） |
 | 成功 | 返回「扫描结果的全部字段」加 `tabId`；主 frame 与子 frame 都没有紧凑清单时，结果里不出现 `compact` 字段；若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具，另附非空字符串 `webmcpHint`（否则不出现 `webmcpHint` 字段；探测异常静默忽略） |
 
@@ -308,7 +309,7 @@
 | `type` | `text` 必须是非空字符串，否则 `invalid_params` | `withBackground` 里 `type(tabId, text, signal)`；失败包装 | 含该文字原文 |
 | `key` | `text` 必须是非空字符串；`repeat`（缺省 / `null` 为 1）必须是 1 到 100 的整数（含 100），其余（`0`、负数、小数、字符串、101）→ `invalid_params` | 见 9.3 | 含每个键（按调用方写的样子）；重复时含重复次数（自定） |
 | `scroll` | `coordinate` 必须是长度 2 的数组；`scroll_direction`（缺省 `'down'`，只认 `up` / `down` / `left` / `right`，其他值 → `invalid_params` 且 message 含该值）；`scroll_amount`（缺省、`0` 等假值按 3） | 见 9.4 | 含方向、格数、取整后的坐标 |
-| `scroll_to` | `ref` 必须为真值，否则 `invalid_params` | `locateRef(tabId, ref)`（它负责滚进视野），结果不用；`locateRef` 的错误透传 | 含 `ref` 原文 |
+| `scroll_to` | `ref` 必须为真值，否则 `invalid_params` | `locateRef(tabId, ref, { scrollOnly: true })`（它负责滚进视野），结果不用；`locateRef` 的错误透传 | 含 `ref` 原文 |
 | `wait` | `duration` 必须为大于 0 的数，缺省 / `0` / 负数 → `invalid_params`；大于 10 → `invalid_params`（10 本身合法）。非数字类型（如字符串）：不约束 | `abortableSleep(duration × 1000, signal)`；它的错误透传；**不**复查守卫 | 含 `duration` 的数字写法（`0.5` 写作 `0.5`） |
 | `screenshot` / `zoom` | `zoom` 的 `region`、两者的 `scale` 原样交给截图模块，合法性由它判断（它抛的错属于执行步骤，按 9.1 包装 / 保留 `code`） | 在 `withBackground` 里做：`wakeHidden(tabId)`（必须在截图开始前完成），以及 `screenshot(tabId, scale, 守卫)` 或 `zoom(tabId, region, scale, 守卫)`（守卫就是本次调用起的那个）；成功后 `cacheImage(会话名, base64, format)` 得图片 id，会话名取 `s.name`（`s` 缺省时空串） | 含图片 id。截图另含视口帧尺寸，写作 `宽x高`（数字 + 小写 `x` + 数字，如 `1280x960`）；同时含返回图尺寸 `宽x高`；两种尺寸相同时是否写两遍：自定。`zoom` 含返回图尺寸 `宽x高` |
 

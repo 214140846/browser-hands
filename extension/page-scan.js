@@ -196,7 +196,7 @@
       }
       const lines = []
       const compactRows = []
-      const st = { count: 0, full: false, depthHit: false }
+      const st = { count: 0, full: false, depthHit: false, offscreen: 0 }
       const focused = o.refId != null
 
       // 把一个元素写成一行（以及下拉的选项行）
@@ -235,8 +235,11 @@
         let take
         if (forceRoot) take = true
         else if (interactiveOnly) {
-          take = !looksHidden(style) && el.getAttribute('aria-hidden') !== 'true' &&
-            (marked || isPointerOrigin(el, style)) && (focused || !offscreen(el))
+          take = !looksHidden(style) && el.getAttribute('aria-hidden') !== 'true' && (marked || isPointerOrigin(el, style))
+          if (take && !focused && offscreen(el)) {
+            take = false
+            st.offscreen++
+          }
         } else {
           take = marked || el.hasAttribute('role') || role === 'heading' || LANDMARKS.has(tagOf(el)) ||
             (role !== 'generic' && role !== 'image')
@@ -274,6 +277,7 @@
       }
       const res = { pageContent, viewport }
       if (o.compact) res.compact = compactRows.join('\n')
+      if (st.offscreen) res.offscreen = st.offscreen
       return res
     } catch (e) {
       return { error: 'Scan failed: ' + (e && e.message), errorCode: 'injected_script_failed', pageContent: '', viewport }
@@ -333,13 +337,33 @@
   }
 
   // ---------- locate ----------
+  // 有面积且没被 visibility 藏起来，才点得到
+  function hasClickableBox(el) {
+    const r = el.getBoundingClientRect()
+    return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility === 'visible'
+  }
+
+  // 自己点得到就用自己；自己没有面积（如 display:contents、只包着浮动子元素的链接）时用第一个点得到的子孙，点它会冒泡上来
+  function clickableIn(el) {
+    if (hasClickableBox(el)) return el
+    for (const kid of kidsOf(el)) {
+      const hit = clickableIn(kid)
+      if (hit) return hit
+    }
+    return null
+  }
+
   function locate(ref) {
     const el = elFor(ref)
     if (!el) return { success: false, errorCode: 'ref_stale', error: 'Element ref is stale or unknown: ' + ref }
     try {
-      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-      const r = el.getBoundingClientRect()
-      return { success: true, coordinates: [r.left + r.width / 2, r.top + r.height / 2] }
+      const target = clickableIn(el)
+      const shown = target || el
+      shown.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
+      const r = shown.getBoundingClientRect()
+      const res = { success: true, coordinates: [r.left + r.width / 2, r.top + r.height / 2] }
+      if (!target) res.invisible = true
+      return res
     } catch (e) {
       return { success: false, errorCode: 'injected_script_failed', error: 'Locate failed: ' + (e && e.message) }
     }
@@ -376,6 +400,8 @@
   const SELECTABLE = new Set(['text', 'search', 'url', 'tel', 'password'])
   const DATE_LIKE = new Set(['date', 'time', 'datetime-local', 'month', 'week'])
   const fail = (errorCode, error) => ({ error, errorCode })
+  const CHECK_WAIT_MS = 800
+  const CHECK_POLL_MS = 50
 
   function fireInputChange(el) {
     el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -404,7 +430,7 @@
       fireInputChange(el)
       return { output: secret ? 'Selected an option.' : 'Selected option ' + JSON.stringify(squash(opts[idx].text)) }
     },
-    toggle(el, value, kind) {
+    async toggle(el, value, kind) {
       let target
       if (kind === 'checkbox') {
         if (typeof value !== 'boolean') return fail('input_invalid', 'Checkbox value must be a boolean.')
@@ -415,6 +441,10 @@
       }
       el.focus()
       if (el.checked !== target) el.click()
+      // 受控组件常在点击之后才异步改勾选状态，立刻判断会误报「页面拦了」
+      const until = performance.now() + CHECK_WAIT_MS
+      while (el.checked !== target && el.isConnected && performance.now() < until) await new Promise((r) => setTimeout(r, CHECK_POLL_MS))
+      if (!el.isConnected) return fail('ref_stale', 'The page replaced the ' + kind + ' after it was clicked. Read the page again to see its state before clicking it again.')
       if (el.checked !== target) return fail('input_invalid', 'The page prevented changing the ' + kind + '.')
       return { output: kind + (target ? ' checked' : ' unchecked') }
     },
@@ -447,7 +477,7 @@
     },
   }
 
-  function formInput(ref, value) {
+  async function formInput(ref, value) {
     const el = elFor(ref)
     if (!el) return fail('ref_stale', 'Element ref is stale or unknown: ' + ref)
     try {
@@ -457,7 +487,7 @@
       const secret = isSensitive(el)
       if (t === 'select') return fillers.select(el, value, secret)
       const kind = t === 'textarea' ? 'textarea' : inputType(el)
-      if (kind === 'checkbox' || kind === 'radio') return fillers.toggle(el, value, kind)
+      if (kind === 'checkbox' || kind === 'radio') return await fillers.toggle(el, value, kind)
       if (kind === 'number' || kind === 'range') return fillers.numeric(el, value, kind)
       if (DATE_LIKE.has(kind)) return fillers.dated(el, value, kind)
       if (kind === 'file') return fail('element_unsupported', 'Use file upload for file inputs.')

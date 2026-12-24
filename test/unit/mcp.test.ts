@@ -348,6 +348,10 @@ describe('读页面', () => {
     expect(hasTabBlock(t)).toBe(true)
     expect(t.indexOf('PAGE-TREE')).toBeLessThan(t.indexOf('Alpha page'))
   })
+  test.each([[7, true], [0, false], [undefined, false]])('read_page：offscreen=%p → 是否写明视口外还有多少个', async (offscreen, shown) => {
+    S.replies.set('read_page', { pageContent: 'TREE', viewport: { width: 1, height: 1 }, tabId: 12, offscreen })
+    expect(/\b7\b.*outside the viewport/.test(text(await call('read_page')))).toBe(shown)
+  })
   test('read_page：没给的可选参数不出现，未声明参数不转发', async () => {
     await call('read_page', { bogus: 1 })
     expect(S.calls[0].params).toEqual({})

@@ -7,7 +7,7 @@ const GENERIC = ['internal', 'computer_action_failed', 'tool_execution_exception
 const HINTED = [
   'navigated_away', 'ref_stale', 'tab_outside_group', 'tab_not_found', 'debugger_detached', 'debugger_attach_failed',
   'page_navigated_or_closed', 'page_loading', 'chrome_protected_page', 'blocked_by_other_extension', 'cdp_timeout',
-  'input_invalid', 'element_unsupported', 'element_not_editable', 'navigate_beforeunload_blocked', 'navigate_no_history',
+  'input_invalid', 'element_unsupported', 'element_not_visible', 'element_not_editable', 'navigate_beforeunload_blocked', 'navigate_no_history',
   'navigate_load_failed', 'coordinate_out_of_bounds', 'injected_script_failed', 'invalid_params', 'unknown_method',
 ]
 

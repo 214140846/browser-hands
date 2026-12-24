@@ -55,7 +55,7 @@
 | `set_viewport` | `resize_window` 的参数原样 | `{ output, tabId }`。报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头，含 `chrome://extensions`，并说明什么都没改、不要改用 CDP |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
 | `tabs_close_mcp` | `{ tabId }` | `{ tabId: number }` |
-| `read_page` | 客户端给的参数原样 | `{ pageContent: string, viewport: { width: number, height: number }, tabId: number, webmcpHint?: string }` |
+| `read_page` | 客户端给的参数原样 | `{ pageContent: string, viewport: { width: number, height: number }, tabId: number, offscreen?: number, webmcpHint?: string }` |
 | `get_page_text` | 客户端给的参数原样 | `{ title: string, url: string, source: string, text: string, tabId: number }` |
 | `computer` | 客户端给的参数原样 | `{ output: string, tabId: number, base64Image?: string, imageFormat?: string }` |
 | `form_input` `navigate` `javascript_tool` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 客户端给的参数原样（`file_upload` 见第 10 节） | `{ output: string, tabId: number, webmcpHint?: string }` |
@@ -198,7 +198,7 @@
 
 | 工具 | 结果文字 |
 |---|---|
-| `read_page` | 依次含：`pageContent` 原文；视口宽高（`宽x高` 形式，如 `1280x720`）；若插件返回非空字符串 `webmcpHint` 则附在视口之后、标签块之前；标签块（带执行所在标签） |
+| `read_page` | 依次含：`pageContent` 原文；视口宽高（`宽x高` 形式，如 `1280x720`）；`offscreen` 大于 0 时一行说明，含该十进制数，并说明这些元素在视口外、没有列出（没有该字段或为 0 时不写）；若插件返回非空字符串 `webmcpHint` 则附在视口之后、标签块之前；标签块（带执行所在标签） |
 | `get_page_text` | 含：页面标题（经 `escapeJson`）、网址、取文本的元素名（`source`）、正文 `text`；然后标签块（带执行所在标签）。各项在文中的排版自定，但正文在标签块之前 |
 
 ### 6.3 带 `output` 的动作

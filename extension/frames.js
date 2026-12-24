@@ -113,9 +113,13 @@ export async function toMainCoords(tabId, frameId, [x, y]) {
 }
 
 // 按编号取元素在主页面里的中心点（在所属 frame 里滚到正中，再换算坐标）；form_input 等需要点击坐标时可直接用
-export async function locateRef(tabId, ref) {
+// 元素没有可见区域时：要点击 / 悬停 / 投放的调用报错（否则会点到页面左上角）；只滚动的调用传 scrollOnly
+export async function locateRef(tabId, ref, { scrollOnly = false } = {}) {
   const { frameId, ref: local } = parseRef(ref)
   const r = await inPage(tabId, 'locate', [local], frameId)
   if (!r.success) throw Object.assign(new Error(r.error), { code: r.errorCode === 'ref_stale' ? 'ref_stale' : 'computer_element_not_found' })
+  if (r.invisible && !scrollOnly) {
+    throw Object.assign(new Error(`${ref} has no visible area on the page, so it cannot be clicked, hovered or used as a drop target. Nothing was done.`), { code: 'element_not_visible' })
+  }
   return toMainCoords(tabId, frameId, r.coordinates)
 }
