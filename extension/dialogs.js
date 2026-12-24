@@ -76,7 +76,7 @@ export function openDialogText(tabId) {
   return d && describe(d)
 }
 
-const SENT = 'What this call had already sent to the page took effect, so do not repeat it.'
+const SENT = 'This call may have taken effect only in part. After the dialog is gone, read the page before you repeat it.'
 
 function interruption(tabId, seen) {
   const now = current.get(tabId)

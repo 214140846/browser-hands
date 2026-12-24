@@ -48,7 +48,7 @@
 | `./observe.js` | `observe` | `(tabId: number, opts: { max?: number }, signal?: AbortSignal) => Promise<object>` | `jev_observe` 的实际执行；`max` 为 `undefined` 时它自己用缺省值 |
 | `./gif-recorder.js` | `recordAction` | `(s: Session, tabId: number, tool: 'computer' \| 'navigate', params: object, result: object) => Promise<void>`，永不 reject | 录制开启时给动作存帧 |
 | `./gif-recorder.js` | `gifCreator` | `(params: object, s: Session, tabId: number) => Promise<{ output: string }>` | `gif_creator` 的实际执行 |
-| `./input.js` | `click` | `(tabId, x, y, button: 'left' \| 'right', count: number, modifiers: number, before?: () => unknown) => Promise<unknown>` | 点击；坐标已是视口像素。`before` 在鼠标按下前被调用，抛错则中止按下并 reject |
+| `./input.js` | `click` | `(tabId, x, y, button: 'left' \| 'right', count: number, modifiers: number, before?: () => unknown, signal?: AbortSignal) => Promise<unknown>` | 点击；坐标已是视口像素。`before` 在鼠标按下前被调用，抛错则中止按下并 reject。`signal` 在按下期间中止时，目标不会被点到 |
 | `./input.js` | `hover` | `(tabId, x, y) => Promise<unknown>` | 悬停 |
 | `./input.js` | `type` | `(tabId, text: string, signal?: AbortSignal) => Promise<unknown>` | 输入文字 |
 | `./input.js` | `key` | `(tabId, chord: string) => Promise<unknown>` | 按下并抬起一个键 / 组合键 |
@@ -76,10 +76,10 @@
 | `./logs.js` | `readConsole` / `readNetwork` | `(params, s: Session, g?: Guard) => Promise<object>` | 两个读日志工具的实际执行 |
 | `./find-ai.js` | `findAi` | `(params: { query, pageContent }) => Promise<{ enabled: false } \| { enabled: true, text }>` | `find_ai` 方法原样委托，错误原样透传（见 `specs/find-ai.md`） |
 | `./page-tools.js` | `javascriptTool` / `fileUpload` / `uploadImage` | `(params, s: Session, g?: Guard) => Promise<object>` | 对应三个工具的实际执行 |
-| `./page-tools.js` | `resizeWindow` / `uploadStash` | `(params) => Promise<object>` | 对应两个工具的实际执行 |
+| `./page-tools.js` | `resizeWindow` / `uploadStash` | `(params, signal?)` / `(params)` `=> Promise<object>` | 对应两个工具的实际执行 |
 | `./viewport.js` | `withViewport` | `(tabId: number, fn) => Promise<T>` | 标签开着视口模拟时，先保证模拟有效再执行 `fn`；没开时直接执行（见 `specs/viewport.md`） |
 | `./dialogs.js` | `stopOnDialog` / `answerDialog` / `openDialogText` | 见 `specs/dialogs.md` | 弹窗开着时拦下页面操作、执行中出现弹窗时停下；`answer_dialog` 的实际执行；标签列表里的 `dialog` 字段 |
-| `./webmcp.js` | `webmcpList` / `webmcpCall` | `(params, s: Session, g?: Guard) => Promise<object>` | `webmcp_list` 与 `webmcp_call` 的实际执行（见 `specs/webmcp.md`） |
+| `./webmcp.js` | `webmcpList` / `webmcpCall` | `(params, s: Session, g?: Guard) => Promise<object>`；`webmcpCall` 另有第 4 个参数 `signal` | `webmcp_list` 与 `webmcp_call` 的实际执行（见 `specs/webmcp.md`） |
 | `./webmcp.js` | `peekTools` / `formatHint` | `(tabId: number) => Promise<WebMcpSummary[]>` / `(tools) => string` | `read_page` 与 `navigate` 结束后 best-effort 静默探测页面 WebMCP 工具并生成可选 `webmcpHint` |
 
 `PageResult`（`inPage` / `callOnRef` 的结果）：失败时带非空字符串 `error` 和可选 `errorCode`；成功时按函数各自带 `output` 等字段。`ScanResult`：成功为 `{ pageContent: string, viewport, compact?: string }`，失败为 `{ error: string, errorCode?: string, ... }`（页面脚本一侧的约定，见 page-scan 规格）。`Session` 是会话对象，本模块读 `name`、`groupId`、`mainTabId`、`windowId`，并原样交给上表各函数。
@@ -307,7 +307,7 @@
 
 | 动作 | 入参与校验 | 行为 | `output` |
 |---|---|---|---|
-| `left_click` / `double_click` / `triple_click` | 目标点见 9.1。`modifiers`（`+` 连接的修饰键名）为真值时，掩码 = `modifierMask(modifiers)`，否则 `0` | 必须发生：`pointIndicator(tabId, x, y, CURSOR_WAIT_MS)` 画指示器；点击（含前置检查与点击本身）包在 `withIndicatorHidden(tabId, …, [x, y])` 里；点击前 `beginClickInterception(tabId)` 武装拦截并得到凭据；在 `withBackground(tabId, …)` 里调用 `click(tabId, x, y, 'left', 次数 1/2/3, 掩码, 前置检查)`，其中前置检查回调由输入模块在鼠标按下前调用，它检查停止信号（已中止则抛 `stopped`）并做一次守卫复查（所以一次点击共两次复查：动作开始前、按下前各一次）；点击成功后 `finishClickInterception(凭据, s)` 得到新标签 id 列表 | 给了 `ref` 时含 `ref` 原文，否则含取整后的 `coordinate` 两个分量；末尾直接拼上 `newTabNote(新标签 id 列表)` 的返回值（空串即不加）。单 / 双 / 三击的措辞需让人看出区别（自定） |
+| `left_click` / `double_click` / `triple_click` | 目标点见 9.1。`modifiers`（`+` 连接的修饰键名）为真值时，掩码 = `modifierMask(modifiers)`，否则 `0` | 必须发生：`pointIndicator(tabId, x, y, CURSOR_WAIT_MS)` 画指示器；点击（含前置检查与点击本身）包在 `withIndicatorHidden(tabId, …, [x, y])` 里；点击前 `beginClickInterception(tabId)` 武装拦截并得到凭据；在 `withBackground(tabId, …)` 里调用 `click(tabId, x, y, 'left', 次数 1/2/3, 掩码, 前置检查, signal)`，其中前置检查回调由输入模块在鼠标按下前调用，它检查停止信号（已中止则抛 `stopped`）并做一次守卫复查（所以一次点击共两次复查：动作开始前、按下前各一次）；点击成功后 `finishClickInterception(凭据, s)` 得到新标签 id 列表 | 给了 `ref` 时含 `ref` 原文，否则含取整后的 `coordinate` 两个分量；末尾直接拼上 `newTabNote(新标签 id 列表)` 的返回值（空串即不加）。单 / 双 / 三击的措辞需让人看出区别（自定） |
 | `right_click` | 同上，但按钮 `'right'`、次数 1，**不**调 `beginClickInterception`（右键没有新开标签的问题） | 同上（没有拦截的凭据，不用关心 `finishClickInterception`） | 同上，不要求含新标签附注 |
 | 点击类执行步骤失败 | — | 调用 `abortClickInterception(凭据)`，并按 9.1 包装失败；此时不调用 `finishClickInterception` | — |
 | `hover` | 目标点见 9.1 | 必须发生：`pointIndicator(…, CURSOR_WAIT_MS)` 画指示器；`withBackground` 里调 `hover(tabId, x, y)`；不拦新标签；失败包装 | 含 `ref` 原文，或取整后的坐标 |
@@ -357,8 +357,8 @@
 | `file_upload` / `upload_image` | `fileUpload(params, s, 守卫)` / `uploadImage(params, s, 守卫)`，结果原样返回 |
 | `read_console_messages` / `read_network_requests` | `readConsole(params, s, g)` / `readNetwork(params, s, g)`，其中 `g` 恒为 `undefined`（不守卫）；结果原样返回 |
 | `set_viewport` | 与 `resize_window` 相同。0.2.6 起的 server 用这个名字，旧插件会报 `unknown_method`，不会假装成功 |
-| `resize_window` / `upload_stash` | `resizeWindow(params)` / `uploadStash(params)`（只传 `params`），结果原样返回 |
-| `webmcp_list` / `webmcp_call` | `webmcpList(params, s, 守卫)` / `webmcpCall(params, s, 守卫)`，结果原样返回 |
+| `resize_window` / `set_viewport` / `upload_stash` | `resizeWindow(params, signal)` / 同左 / `uploadStash(params)`，结果原样返回 |
+| `webmcp_list` / `webmcp_call` | `webmcpList(params, s, 守卫)` / `webmcpCall(params, s, 守卫, signal)`，结果原样返回 |
 
 `tabs_context_mcp` 的「地址」：
 

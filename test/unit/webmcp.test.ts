@@ -263,6 +263,27 @@ describe('webmcpCall：参数校验、路由、脱敏与 L1/L2/L3 执行', () =>
     }
   })
 
+  test.each(['cdp', 'imperative'])('查找工具期间被中止：抛 stopped，不执行页面工具（%s）', async (source) => {
+    const ac = new AbortController()
+    let ran = false
+    state.cdpHandler = async (tabId, method) => {
+      if (method === 'WebMCP.invokeTool') ran = true
+      if (method !== 'WebMCP.enable') return {}
+      for (const h of debuggerEvents) h(tabId, 'WebMCP.toolsAdded', { tools: [{ name: 'pay' }] })
+      ac.abort()
+      return {}
+    }
+    state.executeScriptImpl = async (opts) => {
+      if (!opts.target.allFrames) return (ran = true), [{ frameId: 0, result: { ok: true } }]
+      if (source === 'cdp') return [{ frameId: 0, result: { hasShim: true, tools: [] } }]
+      ac.abort()
+      return [{ frameId: 0, result: { hasShim: true, tools: [{ name: 'pay', source }] } }]
+    }
+    // 换一个标签：CDP 域每个标签只开一次
+    expect((await caught(webmcpCall({ tabId: 777, name: 'pay' }, session, guard, ac.signal))).code).toBe('stopped')
+    expect(ran).toBe(false)
+  })
+
   test('L2 CDP invokeTool 执行并脱敏', async () => {
     state.cdpHandler = async (tabId, method, params) => {
       if (method === 'WebMCP.enable') {

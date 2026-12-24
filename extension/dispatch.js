@@ -301,7 +301,7 @@ const clicker = (label, button, count, intercept) => async (c) => {
     return c.g.check(`${label} (before press)`)
   }
   try {
-    await withIndicatorHidden(c.tabId, () => step(c.tabId, () => click(c.tabId, x, y, button, count, mask, before)), [Math.round(x), Math.round(y)])
+    await withIndicatorHidden(c.tabId, () => step(c.tabId, () => click(c.tabId, x, y, button, count, mask, before, c.signal)), [Math.round(x), Math.round(y)])
   } catch (e) {
     if (intercept) await abortClickInterception(token)
     throw e
@@ -501,7 +501,7 @@ const METHODS = {
   file_upload: [A, (p, s, g) => fileUpload(p, s, g)],
   upload_image: [A, (p, s, g) => uploadImage(p, s, g)],
   webmcp_list: [T, (p, s, g) => webmcpList(p, s, g)],
-  webmcp_call: [A, (p, s, g) => webmcpCall(p, s, g)],
+  webmcp_call: [A, (p, s, g, signal) => webmcpCall(p, s, g, signal)],
   navigate: [N, navigateTool],
   jev_task_guard: [{ tab: true, guard: false }, taskGuard], // 一直等到任务结束，弹窗不能打断它
   connect_request: [O, connectRequest],
@@ -518,8 +518,8 @@ const METHODS = {
   batch_end: [O, () => (endBatch(), {})],
   read_console_messages: [P, (p, s) => readConsole(p, s, undefined)],
   read_network_requests: [P, (p, s) => readNetwork(p, s, undefined)],
-  resize_window: [P, (p) => resizeWindow(p)],
-  set_viewport: [P, (p) => resizeWindow(p)], // 新 server 用这个名字：旧插件不认识它，会明确报错而不是假装成功
+  resize_window: [P, (p, s, g, signal) => resizeWindow(p, signal)],
+  set_viewport: [P, (p, s, g, signal) => resizeWindow(p, signal)], // 新 server 用这个名字：旧插件不认识它，会明确报错而不是假装成功
   upload_stash: [O, (p) => uploadStash(p)],
   find_ai: [O, (p) => findAi(p)],
 }

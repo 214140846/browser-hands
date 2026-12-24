@@ -8,7 +8,7 @@
 |---|---|---|
 | `filterValue` | `v: unknown` | 脱敏后的值（JSON 可表示的值） |
 | `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: string }>` |
-| `resizeWindow` | `p: { width?: unknown, height?: unknown, reset?: unknown, tabId?: unknown }` | `Promise<{ tabId: number, output: string }>` |
+| `resizeWindow` | `p: { width?: unknown, height?: unknown, reset?: unknown, tabId?: unknown }, signal?: AbortSignal` | `Promise<{ tabId: number, output: string }>` |
 | `uploadStash` | `p: { key?: unknown, data?: unknown }` | `Promise<{}>`（空对象） |
 | `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
 | `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
@@ -191,7 +191,7 @@
 | `width` / `height` 超过上限 | `invalid_params`，message 含 `7680x4320` |
 | `tabId` 缺省或为假值（即使有会话主标签、即使 `reset: true`） | `invalid_params` |
 | `reset: true` | `clearViewport(tabId)`，`output` 说明之前是否开着 |
-| 宽度 ≤ 768 | `emulateViewport(tabId, 宽, 高)`；失败原样透传。`output` 含 `Mobile emulation is ACTIVE`、实测的 `innerWidth` / `innerHeight` / `matchMedia`、不需要 CDP、怎么关闭；页面没有 viewport 标签（且不是 `about:blank`）时多一行提示 |
+| 宽度 ≤ 768 | `emulateViewport(tabId, 宽, 高, signal)`；失败原样透传。`output` 含 `Mobile emulation is ACTIVE`、实测的 `innerWidth` / `innerHeight` / `matchMedia`、不需要 CDP、怎么关闭；页面没有 viewport 标签（且不是 `about:blank`）时多一行提示 |
 | 宽度 > 768 | 先 `clearViewport(tabId)`，再 `chrome.windows.update(该标签的 windowId, { width, height })`，然后 `chrome.windows.get` 读实际尺寸 |
 | 窗口实际宽度与要求差 1 像素以上 | `resize_not_applied`，message 含实际尺寸 |
 | 窗口宽度符合 | `output` 含实际尺寸 `{宽}x{高}`；标签不在前台时说明页面可能仍是旧宽度、截图也不会让它更新、要先读 `innerWidth`（2026-12 真机实测：窗口改到 1600，截图后页面仍是 1470） |

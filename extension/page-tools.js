@@ -215,7 +215,7 @@ function emulationReport(m) {
   return lines.join('\n')
 }
 
-export async function resizeWindow(p) {
+export async function resizeWindow(p, signal) {
   if (p?.reset === true) {
     if (!p.tabId) throw badParams('tabId is required')
     const was = await clearViewport(p.tabId)
@@ -225,7 +225,7 @@ export async function resizeWindow(p) {
   const height = checkDimension('height', p?.height, MAX_H)
   const tabId = p.tabId
   if (!tabId) throw badParams('tabId is required')
-  if (width <= EMULATE_MAX_W) return { tabId, output: emulationReport(await emulateViewport(tabId, width, height)) }
+  if (width <= EMULATE_MAX_W) return { tabId, output: emulationReport(await emulateViewport(tabId, width, height, signal)) }
 
   await clearViewport(tabId)
   const tab = await chrome.tabs.get(tabId)

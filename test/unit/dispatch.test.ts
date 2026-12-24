@@ -890,6 +890,7 @@ describe('委托工具：结果原样返回', () => {
     const a = first(dep).args
     expect(a[0]).toEqual(p)
     if (withSession) expect(a[1]).toBe(sess())
+    if (dep === 'resizeWindow') expect(a[1]).toBeInstanceOf(AbortSignal)
   })
   test('委托工具的错误原样透传', async () => {
     const boom = Object.assign(new Error('js died'), { code: 'js_timeout' })
@@ -959,6 +960,7 @@ describe('computer：点击', () => {
     expect(first('withBackground').args[0]).toBe(100)
     const c = first('input.click').args
     expect(c.slice(0, 6)).toEqual([100, 20.8, 41.2, button, n, 0])
+    expect(c[7]).toBeInstanceOf(AbortSignal)
     expect(first('finishClickInterception').args).toEqual([{ armedOn: 100 }, sess()])
     expect(r.output).toMatch(/\b10\b/)
     expect(r.output).toMatch(/\b21\b/)
@@ -1335,6 +1337,7 @@ describe('webmcp_list / webmcp_call 与页面自动提示', () => {
     expect(r2).toEqual({ tabId: 100, output: '{"ok":true}' })
     expect(first('webmcpCall').args[0]).toEqual({ tabId: 101, name: 'search', arguments: { q: 'hi' } })
     expect(typeof first('webmcpCall').args[2]?.check).toBe('function')
+    expect(first('webmcpCall').args[3]).toBeInstanceOf(AbortSignal)
   })
 
   test('read_page 检测到 WebMCP 工具时附 webmcpHint；探测抛错时静默忽略', async () => {

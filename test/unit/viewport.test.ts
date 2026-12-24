@@ -81,6 +81,32 @@ describe('emulateViewport', () => {
     const t = tab()
     expect((await caught(drive(emulateViewport(t, 375, 812), 10000))).code).toBe('viewport_not_applied')
   })
+  test('确认期间被中止（弹窗、Stop）：保留模拟；下一次调用先确认尺寸再执行', async () => {
+    page.frozen = true
+    const t = tab()
+    const ac = new AbortController()
+    const p = emulateViewport(t, 375, 812, ac.signal)
+    ac.abort()
+    expect((await caught(drive(p, 10000))).code).toBe('viewport_not_applied')
+    expect(metrics.get(t)?.width).toBe(375)
+    page.frozen = false
+    const n = sent(t, 'Runtime.evaluate').length
+    expect(await withViewport(t, async () => metrics.get(t)?.width)).toBe(375)
+    expect(sent(t, 'Runtime.evaluate').length).toBeGreaterThan(n)
+  })
+  test('确认期间被中止，之后尺寸仍不对：下一次调用报 viewport_lost，不执行', async () => {
+    page.frozen = true
+    const t = tab()
+    const ac = new AbortController()
+    ac.abort()
+    await caught(drive(emulateViewport(t, 375, 812, ac.signal), 10000))
+    Object.assign(page, { frozen: false, stuck: true })
+    let ran = false
+    const e = await caught(drive(withViewport(t, async () => void (ran = true)), 5000))
+    expect(e.code).toBe('viewport_lost')
+    expect(e.message).toContain('resize_window')
+    expect(ran).toBe(false)
+  })
   test('挂不上调试器：原错误透传，不留状态', async () => {
     const t = tab()
     fake.planAttach(t, { error: 'Cannot attach to this target.' })
@@ -122,6 +148,16 @@ describe('withViewport', () => {
     expect(ran).toBe(false)
     await withViewport(t, async () => void (ran = true))
     expect(ran).toBe(true)
+  })
+  test('页面不回应：照常执行，但下一次调用仍要确认尺寸', async () => {
+    const t = tab()
+    await emulateViewport(t, 375, 812)
+    fake.fireDetach(t)
+    metrics.delete(t)
+    page.frozen = true
+    expect(await drive(withViewport(t, async () => 1), 10000)).toBe(1)
+    Object.assign(page, { frozen: false, stuck: true })
+    expect((await caught(drive(withViewport(t, async () => 2), 5000))).code).toBe('viewport_lost')
   })
   test('fn 的错误原样透传，模拟保留', async () => {
     const t = tab()

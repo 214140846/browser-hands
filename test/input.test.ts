@@ -39,6 +39,9 @@ const pages: Record<string, string> = {
   '/drag': `<title>拖</title><body style="margin:0"><div id="pad" style="width:400px;height:300px"></div><script>
     const ev=[];window.ev=ev;const p=document.getElementById('pad');
     p.onmousedown=e=>ev.push('down:'+e.clientX+','+e.clientY);p.onmousemove=e=>{if(e.buttons)ev.push('move')};p.onmouseup=e=>ev.push('up:'+e.clientX+','+e.clientY)</script></body>`,
+  '/dialog': `<title>弹窗</title><meta name="viewport" content="width=device-width"><body style="margin:0"><input id="u" placeholder="邮箱">
+    <div onclick="log.push('card')"><button id="pay" onclick="log.push('click')" onmousedown="ask('press')">付款</button></div>
+    <script>window.log=[];window.armed='';const ask=(k)=>{if(armed===k){armed='';log.push(k+'='+confirm('确定？'))}};u.onblur=()=>ask('blur');addEventListener('resize',()=>ask('resize'))</script></body>`,
   '/pad': `<title>pad</title><textarea id="t" style="width:200px;height:60px"></textarea>`,
 }
 
@@ -206,3 +209,41 @@ test('调试器：并发只挂一次、不枚举目标；空闲前保持挂着�
   const r: any = await client.callTool({ name: 'tabs_context_mcp', arguments: {} })
   mainTab = firstJson(r.content[0].text).availableTabs[0].tabId
 }, 30000)
+
+// 整条链路：真插件、真弹窗、经 MCP 应答 Cancel
+const dialogPage = async (armed: string) => {
+  await open('/dialog')
+  page().removeAllListeners('dialog')
+  page().on('dialog', () => {}) // 不让 Playwright 自动应答
+  if (armed === 'blur') await comp({ action: 'left_click', ref: await refOf('邮箱') })
+  await page().evaluate((k) => void ((window as any).armed = k), armed)
+}
+const cancelDialog = async (text: string) => {
+  const dialogId = /dialogId: (\w+)/.exec(text)?.[1]
+  expect((await call('answer_dialog', { tabId: mainTab, dialogId, accept: false })).err).toBe(false)
+}
+const log = () => page().evaluate(() => (window as any).log.splice(0))
+
+test.each([['press', 'left_click'], ['blur', 'left_click'], ['press', 'left_click_drag']])('弹窗（%s）打断 %s：点 Cancel 后按钮没有被点到，下一次点击正常', async (armed, action) => {
+  await dialogPage(armed)
+  const ref = await refOf('button "付款"')
+  const b = await page().evaluate(() => { const r = document.getElementById('pay')!.getBoundingClientRect(); return [r.x + 10, r.y + 10] })
+  await comp({ action: 'screenshot' }) // 坐标以截图为准
+  const r = await comp(action === 'left_click' ? { action, ref } : { action, start_coordinate: b, coordinate: [b[0] + 5, b[1]] })
+  expect(r.err).toBe(true)
+  await cancelDialog(r.text)
+  await until(() => page().evaluate(() => !document.querySelector('#pay:active')))
+  expect(await log()).toEqual([`${armed}=false`])
+  expect((await comp({ action: 'left_click', ref })).err).toBe(false)
+  expect(await log()).toEqual(['click', 'card'])
+}, 60000)
+
+test('切手机尺寸时弹窗：应答后模拟仍在', async () => {
+  await dialogPage('resize')
+  const r = await call('resize_window', { tabId: mainTab, width: 375, height: 812 })
+  expect(r.err).toBe(true)
+  await Bun.sleep(4000) // 超过确认尺寸的 3 秒上限再应答
+  await cancelDialog(r.text)
+  expect((await call('javascript_tool', { tabId: mainTab, action: 'javascript_exec', text: 'innerWidth' })).text).toContain('375')
+  await call('resize_window', { tabId: mainTab, reset: true })
+}, 60000)

@@ -24,6 +24,14 @@ const mouse = () => sent(MOUSE).map((c) => c.params)
 const keys = () => sent(KEY).map((c) => c.params)
 const errOf = async (p: Promise<unknown>) => p.then(() => null, (e) => e)
 const attachFailed = () => Object.assign(new Error('no attach'), { code: 'debugger_attach_failed' })
+// 放弃按下：最后两条命令是「在按下处发没有按键的移动 → 视口外松开」，且全程只松开这一次
+const expectLetGo = (button: string, x: number, y: number) => {
+  const [still, up] = sent().slice(-2)
+  expect(still.params).toMatchObject({ type: 'mouseMoved', x, y, buttons: 0 })
+  expect(up.params).toMatchObject({ type: 'mouseReleased', x: -1, y: -1, button, buttons: 0 })
+  expect(mouse().filter((e) => e.type === 'mousePressed')).toHaveLength(1)
+  expect(mouse().filter((e) => e.type === 'mouseReleased')).toHaveLength(1)
+}
 const isDown = (t: string) => t === 'keyDown' || t === 'rawKeyDown'
 
 beforeEach(() => {
@@ -116,6 +124,21 @@ describe('click（调试器路径）', () => {
     expect(e).toBe(boom)
     expect(mouse().some((x) => x.type === 'mousePressed')).toBe(false)
   })
+
+  test('按下期间中止：在视口外松开；双击的第二次不按', async () => {
+    const ac = new AbortController()
+    state.onSend = (c) => { if (c.params.type === 'mousePressed') ac.abort() }
+    expect((await errOf(click(T, 5, 5, 'right', 2, 0, undefined, ac.signal)))?.code).toBe('stopped')
+    expectLetGo('right', 5, 5)
+  })
+
+  test('按下出错：原错误透传，仍在视口外松开', async () => {
+    const boom = new Error('gone')
+    state.failWith = (c) => (c.params.type === 'mousePressed' ? boom : undefined)
+    expect(await errOf(click(T, 5, 5))).toBe(boom)
+    await Bun.sleep(0)
+    expectLetGo('left', 5, 5)
+  })
 })
 
 describe('hover / wheel', () => {
@@ -170,8 +193,14 @@ describe('drag', () => {
     const ac = new AbortController()
     state.onSend = (c) => { if (c.params.type === 'mousePressed') ac.abort() }
     expect((await errOf(drag(T, [0, 0], [10, 10], ac.signal)))?.code).toBe('stopped')
-    const ev = mouse()
-    expect(ev.at(-1)).toMatchObject({ type: 'mouseReleased', buttons: 0 })
+    expectLetGo('left', 0, 0)
+  })
+
+  test('最后一次移动时中止：不在终点松开', async () => {
+    const ac = new AbortController()
+    state.onSend = (c) => { if (c.params.type === 'mouseMoved' && c.params.x === 10) ac.abort() }
+    expect((await errOf(drag(T, [0, 0], [10, 10], ac.signal)))?.code).toBe('stopped')
+    expectLetGo('left', 0, 0)
   })
 
   test('中途中止且补发抬起也失败：抛出的仍是 stopped', async () => {
