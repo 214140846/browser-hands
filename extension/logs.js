@@ -7,7 +7,6 @@ const TEXT_CAP = 16384
 const CONSOLE_CAP = 10000
 const NETWORK_CAP = 1000
 const DEFAULT_LIMIT = 100
-const FAILED_STATUS = 503
 const DOMAINS = ['Runtime', 'Network']
 
 let idleMs = 60000
@@ -93,11 +92,24 @@ function recordException(b, p) {
 }
 
 function recordRequest(b, p) {
-  const entry = { id: p.requestId, url: redactUrl(p.request?.url || ''), method: p.request?.method || 'GET', status: null }
+  const entry = { id: p.requestId, url: redactUrl(p.request?.url || ''), method: p.request?.method || 'GET', status: null, failure: '' }
   b.netById.set(entry.id, entry)
   pushCapped(b.netList, entry, NETWORK_CAP, (gone) => {
     if (b.netById.get(gone.id) === gone) b.netById.delete(gone.id)
   })
+}
+
+// 加载失败没有 HTTP 状态码：写 Chrome 给的原因，不编一个状态码（编了就和服务端真返回的分不开）
+function failureText(p) {
+  const parts = [p.canceled ? 'canceled' : p.errorText, p.blockedReason && `blocked: ${p.blockedReason}`, p.corsErrorStatus?.corsError && `CORS: ${p.corsErrorStatus.corsError}`]
+  return parts.filter(Boolean).join(', ') || 'unknown reason'
+}
+
+// 收到响应头之后才断的请求，状态码和失败原因都要看得到
+function outcomeText(e) {
+  if (!e.failure) return String(e.status ?? 'pending')
+  const failed = `failed (${e.failure})`
+  return e.status === null ? failed : `${e.status}, then ${failed}`
 }
 
 // CDP 事件：同步落库
@@ -116,7 +128,7 @@ onDebuggerEvent((tabId, method, params) => {
     }
     case 'Network.loadingFailed': {
       const e = b.netById.get(p.requestId)
-      if (e) e.status = FAILED_STATUS
+      if (e) e.failure = failureText(p)
     }
   }
 })
@@ -306,7 +318,7 @@ export async function readNetwork(p, s, g) {
     }
     let head = `${rows.length} request(s) captured${echo}`
     if (shown.length < rows.length) head += ` — listing the oldest ${shown.length}`
-    const lines = shown.map((e, i) => `[${i + 1}] ${e.method} ${e.url} -> ${e.status ?? 'pending'}`)
+    const lines = shown.map((e, i) => `[${i + 1}] ${e.method} ${e.url} -> ${outcomeText(e)}`)
     return [`${head}:`, ...lines].join('\n')
   })
 }

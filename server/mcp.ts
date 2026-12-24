@@ -188,7 +188,7 @@ const DEFS: Record<string, Def> = {
   read_page: {
     desc: 'Return the accessibility tree of a page as text; each element carries a ref id usable by computer and form_input. Start with filter=interactive for controls only; use all when you need the surrounding content. Narrow big pages with ref_id, depth or max_chars.',
     shape: {
-      filter: z.enum(['interactive', 'all']).optional().describe('interactive = clickable/typeable elements only; all = everything.'),
+      filter: z.enum(['interactive', 'all']).optional().describe('interactive (default) = clickable/typeable elements that are on screen now; with ref_id, also those off screen. all = everything, including off-screen and hidden elements.'),
       tabId: tabId.optional().describe('Target tab; defaults to the active tab of your group.'),
       depth: num.optional().describe('Maximum tree depth to include.'),
       ref_id: str.optional().describe('Only return the subtree rooted at this ref.'),
@@ -211,8 +211,8 @@ const DEFS: Record<string, Def> = {
     shape: {
       action: z.enum(['left_click', 'right_click', 'type', 'screenshot', 'wait', 'scroll', 'key', 'left_click_drag', 'double_click', 'triple_click', 'zoom', 'scroll_to', 'hover']).describe('What to do.'),
       coordinate: xy.optional().describe('[x, y] in screenshot pixels. Target for clicks, hover and scroll; end point for drags.'),
-      text: str.optional().describe('For type: the text. For key: space-separated key names, e.g. "ctrl+a Backspace".'),
-      duration: num.min(0).max(30).optional().describe('Seconds to wait (action=wait), 0-30.'),
+      text: str.optional().describe('For type: the text. Every line break presses Enter, which can send a chat message or submit a form early; for a new line there, use key with shift+Enter. For key: space-separated key names, e.g. "ctrl+a Backspace". Keys are meant for the page: to open an address or switch tabs, use navigate and the tab tools, not shortcuts such as cmd+L or cmd+T.'),
+      duration: num.min(0).max(30).optional().describe('Seconds to wait (action=wait): more than 0, at most 10. For a longer wait, call wait again.'),
       scroll_direction: z.enum(['up', 'down', 'left', 'right']).optional().describe('Direction for scroll.'),
       scroll_amount: num.min(1).max(30).optional().describe('Scroll ticks, 1-30.'),
       start_coordinate: xy.optional().describe('[x, y] where a left_click_drag begins.'),
@@ -298,7 +298,7 @@ const DEFS: Record<string, Def> = {
     batch: true,
   },
   read_network_requests: {
-    desc: 'List HTTP requests the tab made (URL, method, status). Useful to find the API behind a page or to see failed loads. Recording starts when this is first called for the tab.',
+    desc: 'List HTTP requests the tab made (URL, method, and the status or the reason the request failed). Useful to find the API behind a page or to see failed loads. Recording starts when this is first called for the tab.',
     shape: {
       tabId: tabId.describe('Tab to inspect.'),
       urlPattern: str.optional().describe('Substring of the URL to filter by.'),
@@ -482,7 +482,8 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
         } catch (e) {
           failed = true
           const rest = actions.length - i - 1
-          pieces.push(T(polish(`${real} failed: ${msgOf(e)}\nNot executed: ${rest} remaining action(s) after the failure.`, false)))
+          const before = i > 0 ? ' The actions before it already ran, so do not repeat them.' : ''
+          pieces.push(T(polish(`${real} failed: ${msgOf(e)}\nNot executed: ${rest} remaining action(s) after the failure.${before}`, false)))
           break
         }
       }

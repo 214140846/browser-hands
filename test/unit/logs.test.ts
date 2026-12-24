@@ -453,12 +453,38 @@ describe('网络记录', () => {
     expect(slow).not.toMatch(/\b\d{3}\b/)
   })
 
-  test('加载失败的请求状态记为 503', async () => {
+  test.each([
+    [{ errorText: 'net::ERR_NAME_NOT_RESOLVED' }, ['net::ERR_NAME_NOT_RESOLVED']],
+    [{ errorText: 'net::ERR_ABORTED', canceled: true }, ['canceled']],
+    [{ errorText: 'net::ERR_BLOCKED_BY_CLIENT', blockedReason: 'inspector' }, ['net::ERR_BLOCKED_BY_CLIENT', 'inspector']],
+    [{ errorText: 'net::ERR_FAILED', corsErrorStatus: { corsError: 'MissingAllowOriginHeader' } }, ['net::ERR_FAILED', 'MissingAllowOriginHeader']],
+    [{}, ['unknown reason']],
+  ])('加载失败 %p → 显示原因，不编状态码', async (params, wanted) => {
     const t = tab()
     await net(t)
     fake.cdp(t, N_REQ, { requestId: 'f1', request: { url: 'https://shop.example.com/broken', method: 'GET' } })
-    fake.cdp(t, N_FAIL, { requestId: 'f1', errorText: 'net::ERR_FAILED' })
-    expect(await net(t)).toContain('503')
+    fake.cdp(t, N_FAIL, { requestId: 'f1', ...params })
+    const out = await net(t)
+    expect(out).toContain('failed')
+    for (const w of wanted) expect(out).toContain(w)
+    expect(out).not.toContain('pending')
+    expect(out).not.toMatch(/\b\d{3}\b/)
+  })
+
+  test('服务端真返回 503 与加载失败分得开；收到响应后又失败时两者都显示', async () => {
+    const t = tab()
+    await net(t)
+    for (const id of ['real', 'cut']) fake.cdp(t, N_REQ, { requestId: id, request: { url: `https://shop.example.com/${id}`, method: 'GET' } })
+    fake.cdp(t, N_RES, { requestId: 'real', response: { status: 503 } })
+    fake.cdp(t, N_RES, { requestId: 'cut', response: { status: 200 } })
+    fake.cdp(t, N_FAIL, { requestId: 'cut', errorText: 'net::ERR_CONNECTION_RESET' })
+    const lines = (await net(t)).split('\n')
+    const real = lines.find((l: string) => l.includes('/real'))
+    const cut = lines.find((l: string) => l.includes('/cut'))
+    expect(real).toContain('503')
+    expect(real).not.toContain('failed')
+    expect(cut).toContain('200')
+    expect(cut).toContain('net::ERR_CONNECTION_RESET')
   })
 
   test('未知 requestId 的响应 / 失败事件被忽略', async () => {

@@ -206,6 +206,12 @@ describe('工具清单与 schema', () => {
       }
     })
   }
+  test('参数说明写明插件的真实限制：wait 最多 10 秒，换行等于按 Enter，interactive 是默认值且只列屏幕内', () => {
+    const props = (n: string) => tools.find((x) => x.name === n).inputSchema.properties
+    expect(props('computer').duration.description).toContain('at most 10')
+    expect(props('computer').text.description).toContain('line break presses Enter')
+    expect(props('read_page').filter.description).toMatch(/interactive \(default\).*on screen/)
+  })
   test('browser_batch 元素 input 是对象', () => {
     const items = tools.find((x) => x.name === 'browser_batch').inputSchema.properties.actions.items
     expect(items.properties.input.type).toBe('object')
@@ -767,6 +773,7 @@ describe('browser_batch', () => {
     // 失败块里写着剩余未执行的项数 2
     const failBlock = texts(r).find((x) => x.includes('element_unsupported'))!
     expect(failBlock).toMatch(/\b2\b/)
+    expect(failBlock).toContain('already ran')
     // 标签块仍在
     expect(hasTabBlock(t)).toBe(true)
   })
@@ -776,6 +783,7 @@ describe('browser_batch', () => {
     expect(r.isError).toBe(true)
     const failBlock = texts(r).find((x) => x.includes('page_loading'))!
     expect(failBlock).toMatch(/\b0\b/)
+    expect(failBlock).not.toContain('already ran') // 第一项就失败：前面没有执行过的
   })
   test('批结束后「进行中」复位：随后的独立调用附标签块', async () => {
     await call('browser_batch', { actions: [act('read_page', { tabId: 1 })] })
