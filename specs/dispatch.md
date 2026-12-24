@@ -38,7 +38,7 @@
 | `./sessions.js` | `closeGroup` | `(sessionId: string) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
 | `./sessions.js` | `reopen` | `(s) => Promise<number>` | 会话标签已全关时新开主标签（和组），返回主标签 id |
 | `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）。`stage` 只用于报错文字 |
-| `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
+| `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, abort(): void, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；`abort()` 只中止 `signal`，不算用户点了 Stop；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
 | `./indicator.js` | `pointIndicator` | `(tabId: number, x: number, y: number, waitMs?: number) => Promise<void>`，永不 reject | 在标签里画「光标要去的位置」；`waitMs` 为等光标走到的上限（动作调用传 `CURSOR_WAIT_MS`） |
 | `./indicator.js` | `withIndicatorHidden` / `CURSOR_WAIT_MS` | `(tabId, fn, point?) => Promise<T>` / `number` | 点击期间临时隐藏指示器（点在 Stop 上时让位），`fn` 结束后恢复 |
 | `./abort.js` | `checkAbort` | `(signal?: AbortSignal) => void`，信号已中止时同步抛 `code: 'stopped'` 的 Error | 判断是否被 Stop |
@@ -78,6 +78,7 @@
 | `./page-tools.js` | `javascriptTool` / `fileUpload` / `uploadImage` | `(params, s: Session, g?: Guard) => Promise<object>` | 对应三个工具的实际执行 |
 | `./page-tools.js` | `resizeWindow` / `uploadStash` | `(params) => Promise<object>` | 对应两个工具的实际执行 |
 | `./viewport.js` | `withViewport` | `(tabId: number, fn) => Promise<T>` | 标签开着视口模拟时，先保证模拟有效再执行 `fn`；没开时直接执行（见 `specs/viewport.md`） |
+| `./dialogs.js` | `stopOnDialog` / `answerDialog` / `openDialogText` | 见 `specs/dialogs.md` | 弹窗开着时拦下页面操作、执行中出现弹窗时停下；`answer_dialog` 的实际执行；标签列表里的 `dialog` 字段 |
 | `./webmcp.js` | `webmcpList` / `webmcpCall` | `(params, s: Session, g?: Guard) => Promise<object>` | `webmcp_list` 与 `webmcp_call` 的实际执行（见 `specs/webmcp.md`） |
 | `./webmcp.js` | `peekTools` / `formatHint` | `(tabId: number) => Promise<WebMcpSummary[]>` / `(tools) => string` | `read_page` 与 `navigate` 结束后 best-effort 静默探测页面 WebMCP 工具并生成可选 `webmcpHint` |
 
@@ -125,6 +126,7 @@
 | 指示器 | `trackCall(sessionId, tab)`：见第 7 节「指示器」列。`tab` = `resolveTabId(params, s)` 或 `undefined` |
 | 守卫 | 第 7 节「守卫」列为是的方法：用 `resolveTabId(params, s)` 起一个守卫，交给方法实现（方法实现的第三个实参）。不守卫的方法，第三个实参为 `undefined` |
 | 执行 | 方法收到 `(params, s, 守卫, 本次调用的 signal, sessionId)`，其中 `signal` 就是 `trackCall` 给的那个 |
+| 弹窗 | 第 7 节列出的方法包在 `stopOnDialog(resolveTabId(params, s), …, { abort, attach })` 里（在起守卫、`withViewport` 之外）。弹窗已开着 → 方法不执行；执行中出现 → 中止 `signal` 并立即以弹窗错误失败，弹窗被应答后不再继续剩下的按键、滚动等输入。会话不因此被标上 Stop |
 | 结果 | 方法成功 → 其结果原样作为 `handle` 的结果（`computer`、`navigate`、`gif_creator` 等各自加 `tabId` 的规则见各方法）；方法失败 → 其错误原样透传 |
 | Stop | 方法还在执行时用户点了 Stop（`trackCall` 的 `stopped` reject）→ `handle` 立即以那个错误 reject，不等方法结束；之后该方法再失败也不产生未处理的拒绝 |
 | 收尾 | 无论成功、失败还是被 Stop，只要 `trackCall` 已调用，就恰好调一次它给的 `done()`；`endCall(s)` 恰好一次 |
@@ -215,9 +217,13 @@
 |---|---|---|---|
 | 页面操作类 | 标签 | 是 | `read_page`、`get_page_text`、`form_input`、`computer`、`javascript_tool`、`file_upload`、`upload_image`、`webmcp_list`、`webmcp_call` |
 | 导航与任务类 | 标签 | 否 | `navigate`、`jev_task_guard` |
-| 其他 | 无 | 否 | `connect_request`、`connect_cancel`、`hello`、`tabs_context_mcp`、`tabs_create_mcp`、`tabs_close_mcp`、`jev_observe`、`jev_task_release`、`gif_creator`、`batch_begin`、`batch_end`、`read_console_messages`、`read_network_requests`、`resize_window`、`set_viewport`、`upload_stash`、`find_ai` |
+| 其他 | 无 | 否 | `connect_request`、`connect_cancel`、`hello`、`tabs_context_mcp`、`tabs_create_mcp`、`tabs_close_mcp`、`answer_dialog`、`jev_observe`、`jev_task_release`、`gif_creator`、`batch_begin`、`batch_end`、`read_console_messages`、`read_network_requests`、`resize_window`、`set_viewport`、`upload_stash`、`find_ai` |
 
 「页面操作类」与「导航与任务类」的执行（含起守卫）都包在 `withViewport(标签, …)` 里，`jev_task_guard` 除外：它会一直等到任务结束，不能占着调试器。恢复模拟期间会话被 Stop 时，不再执行工具。
+
+受网页弹窗影响的方法（4.2 节「弹窗」）：「页面操作类」全部，以及 `navigate`、`jev_observe`、`gif_creator`、`read_console_messages`、`read_network_requests`、`resize_window`、`set_viewport`。其中 `form_input`、`file_upload`、`upload_image`、`webmcp_call` 传 `attach: true`：它们会改动页面、可能引出弹窗，自己却不挂调试器。其余方法不受影响；`jev_task_guard` 也不受影响，弹窗不能结束整个任务。
+
+`answer_dialog { dialogId, accept, promptText? }`：参数原样交给 `answerDialog`，不补缺省值，返回其结果加 `tabId`。
 
 各方法的行为见：`connect_*` / `hello` 第 6 节；`jev_task_*` 第 5 节；`read_page` / `get_page_text` / `form_input` 第 8 节；`computer` 第 9 节；其余第 10 节。
 

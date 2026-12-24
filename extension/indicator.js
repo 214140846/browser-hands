@@ -57,7 +57,8 @@ export async function withIndicatorHidden(tabId, fn, point) {
   }
 }
 
-// 登记一次进行中的调用；返回 {stopped, done}。stopped 是 Stop 时 reject 的 promise，done 在调用结束时调用
+// 登记一次进行中的调用；返回 {stopped, signal, abort, done}。stopped 是 Stop 时 reject 的 promise，done 在调用结束时调用；
+// abort 只中止动作（signal），不算用户点了 Stop
 export function trackCall(sessionId, tabId) {
   let rejectStopped
   const controller = new AbortController() // Stop 时 abort，动作据此真中止
@@ -73,6 +74,7 @@ export function trackCall(sessionId, tabId) {
   return {
     stopped,
     signal: controller.signal,
+    abort: () => controller.abort(),
     done() {
       calls.delete(c)
       if (tabId === undefined || busy(tabId)) return

@@ -23,6 +23,7 @@ import { readConsole, readNetwork } from './logs.js'
 import { findAi } from './find-ai.js'
 import { javascriptTool, fileUpload, uploadImage, resizeWindow, uploadStash } from './page-tools.js'
 import { withViewport } from './viewport.js'
+import { answerDialog, openDialogText, stopOnDialog } from './dialogs.js'
 import { webmcpList, webmcpCall, peekTools, formatHint } from './webmcp.js'
 
 export const PROTOCOL_VERSION = 1
@@ -360,6 +361,7 @@ const scrollAction = async (c) => {
     try {
       await Promise.race([Promise.resolve().then(() => wheel(c.tabId, x, y, dx, dy)), timeout])
     } catch {
+      checkAbort(c.signal) // 被 Stop 或弹窗打断的滚动不补滚
       await inPage(c.tabId, 'scrollFallback', [x, y, dx, dy])
     } finally {
       clearTimeout(timer)
@@ -451,7 +453,8 @@ async function tabsContext(params, s) {
   return {
     availableTabs: tabs.map((t) => {
       const url = t.url ?? t.pendingUrl ?? ''
-      return { tabId: t.id, title: redactTitle(t.title ?? '', url), url: redactUrl(url) }
+      const dialog = openDialogText(t.id)
+      return { tabId: t.id, title: redactTitle(t.title ?? '', url), url: redactUrl(url), ...(dialog && { dialog }) }
     }),
     tabGroupId: s.groupId,
     initialTabId: s.mainTabId,
@@ -481,37 +484,42 @@ async function navigateTool(params, s, _g, signal) {
   return out
 }
 
-// ---------- 方法表：[是否挂指示器到标签, 是否起守卫, 实现] ----------
-const T = { tab: true, guard: true }
-const N = { tab: true, guard: false }
+// ---------- 方法表：[类别, 实现] ----------
+// tab：挂指示器到标签；guard：起守卫；page：要页面回应，弹窗开着时不能执行、执行中出现弹窗要停下；
+// attach：会改动页面但自己不挂调试器，执行期间代为挂上，否则收不到弹窗事件
+const T = { tab: true, guard: true, page: true }
+const A = { ...T, attach: true }
+const N = { tab: true, guard: false, page: true }
+const P = { tab: false, guard: false, page: true }
 const O = { tab: false, guard: false }
 const METHODS = {
   read_page: [T, readPage],
   get_page_text: [T, getPageText],
-  form_input: [T, formInput],
+  form_input: [A, formInput],
   computer: [T, computer],
   javascript_tool: [T, (p, s, g) => javascriptTool(p, s, g)],
-  file_upload: [T, (p, s, g) => fileUpload(p, s, g)],
-  upload_image: [T, (p, s, g) => uploadImage(p, s, g)],
+  file_upload: [A, (p, s, g) => fileUpload(p, s, g)],
+  upload_image: [A, (p, s, g) => uploadImage(p, s, g)],
   webmcp_list: [T, (p, s, g) => webmcpList(p, s, g)],
-  webmcp_call: [T, (p, s, g) => webmcpCall(p, s, g)],
+  webmcp_call: [A, (p, s, g) => webmcpCall(p, s, g)],
   navigate: [N, navigateTool],
-  jev_task_guard: [N, taskGuard],
+  jev_task_guard: [{ tab: true, guard: false }, taskGuard], // 一直等到任务结束，弹窗不能打断它
   connect_request: [O, connectRequest],
   connect_cancel: [O, connectCancel],
   hello: [O, hello],
   tabs_context_mcp: [O, tabsContext],
   tabs_create_mcp: [O, tabsCreate],
   tabs_close_mcp: [O, tabsClose],
-  jev_observe: [O, (p, s, _g, signal) => observe(resolveTabId(p, s), { max: p.max }, signal)],
+  answer_dialog: [O, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await answerDialog(resolveTabId(p, s), p)) })],
+  jev_observe: [P, (p, s, _g, signal) => observe(resolveTabId(p, s), { max: p.max }, signal)],
   jev_task_release: [O, taskRelease],
-  gif_creator: [O, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await gifCreator(p, s, resolveTabId(p, s))) })],
+  gif_creator: [P, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await gifCreator(p, s, resolveTabId(p, s))) })],
   batch_begin: [O, () => (beginBatch(), {})],
   batch_end: [O, () => (endBatch(), {})],
-  read_console_messages: [O, (p, s) => readConsole(p, s, undefined)],
-  read_network_requests: [O, (p, s) => readNetwork(p, s, undefined)],
-  resize_window: [O, (p) => resizeWindow(p)],
-  set_viewport: [O, (p) => resizeWindow(p)], // 新 server 用这个名字：旧插件不认识它，会明确报错而不是假装成功
+  read_console_messages: [P, (p, s) => readConsole(p, s, undefined)],
+  read_network_requests: [P, (p, s) => readNetwork(p, s, undefined)],
+  resize_window: [P, (p) => resizeWindow(p)],
+  set_viewport: [P, (p) => resizeWindow(p)], // 新 server 用这个名字：旧插件不认识它，会明确报错而不是假装成功
   upload_stash: [O, (p) => uploadStash(p)],
   find_ai: [O, (p) => findAi(p)],
 }
@@ -541,7 +549,8 @@ export async function handle(method, params, sessionId) {
       call.stopped.catch(() => {})
       const start = async () => run(params, s, kind.guard ? await startGuard(tab) : undefined, call.signal, sessionId)
       // jev_task_guard 会一直等到任务结束，不能让它占着调试器
-      const job = kind.tab && method !== 'jev_task_guard' ? withViewport(tab, () => (checkAbort(call.signal), start())) : start() // 恢复模拟要等几秒，期间可能已被 Stop
+      const work = () => (kind.tab && method !== 'jev_task_guard' ? withViewport(tab, () => (checkAbort(call.signal), start())) : start()) // 恢复模拟要等几秒，期间可能已被 Stop
+      const job = kind.page ? stopOnDialog(resolveTabId(params, s), work, { abort: call.abort, attach: kind.attach }) : work()
       job.catch(() => {})
       return await Promise.race([job, call.stopped])
     } finally {

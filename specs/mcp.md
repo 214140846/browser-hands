@@ -12,7 +12,7 @@
 |---|---|
 | 创建 MCP 服务器 | 对客户端报告的服务器名为 `thundermcp`；版本号自定 |
 | 服务器说明（instructions） | 取自同目录的说明文本文件，整份下发；文件开头若有一行 HTML 注释（`<!-- ... -->` 独占首行），该行不下发。下发的说明为非空字符串，且不以 `<!--` 开头。内容自定 |
-| 注册工具 | 恰好 23 个，见第 3 节 |
+| 注册工具 | 恰好 24 个，见第 3 节 |
 | 连上标准输入输出传输 | 导入时同步等待连接完成（顶层 await）；用的是 SDK 的标准输入输出服务器传输 |
 | 监听标准输入关闭 | 对 `process.stdin` 挂一个 `close` 监听：触发时以退出码 0 结束进程（父进程退出后不留孤儿进程） |
 
@@ -50,7 +50,7 @@
 
 | 插件方法 | 本模块发的参数 | 插件返回 |
 |---|---|---|
-| `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name` 或 `createIfEmpty: true` 时，先多发一次只含这两个键中给了的那些（`{ session_name?, createIfEmpty?: true }`）；`createIfEmpty` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string }[], tabGroupId, initialTabId }` |
+| `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name` 或 `createIfEmpty: true` 时，先多发一次只含这两个键中给了的那些（`{ session_name?, createIfEmpty?: true }`）；`createIfEmpty` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string, dialog?: string }[], tabGroupId, initialTabId }` |
 | `tabs_close_group` | `{}` | `{ closedTabIds: number[] }` |
 | `set_viewport` | `resize_window` 的参数原样 | `{ output, tabId }`。报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头，含 `chrome://extensions`，并说明什么都没改、不要改用 CDP |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
@@ -58,7 +58,7 @@
 | `read_page` | 客户端给的参数原样 | `{ pageContent: string, viewport: { width: number, height: number }, tabId: number, offscreen?: number, webmcpHint?: string }` |
 | `get_page_text` | 客户端给的参数原样 | `{ title: string, url: string, source: string, text: string, tabId: number }` |
 | `computer` | 客户端给的参数原样 | `{ output: string, tabId: number, base64Image?: string, imageFormat?: string }` |
-| `form_input` `navigate` `javascript_tool` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 客户端给的参数原样（`file_upload` 见第 10 节） | `{ output: string, tabId: number, webmcpHint?: string }` |
+| `form_input` `answer_dialog` `navigate` `javascript_tool` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 客户端给的参数原样（`file_upload` 见第 10 节） | `{ output: string, tabId: number, webmcpHint?: string }` |
 | `batch_begin` / `batch_end` | `{}` | 任意 |
 | `upload_stash` | `{ key: string, data: string }` | 任意 |
 
@@ -66,7 +66,7 @@
 
 ## 3. 工具与参数（冻结）
 
-恰好 23 个工具。下表「必填」之外的参数都可选。类型写 JSON Schema 语义；数组长度、数值范围是 schema 的一部分，越界调用必须被拒（见 5.1）。**每个工具必须有非空字符串的 description；每个参数的 description 自定，可有可无。**
+恰好 24 个工具。下表「必填」之外的参数都可选。类型写 JSON Schema 语义；数组长度、数值范围是 schema 的一部分，越界调用必须被拒（见 5.1）。**每个工具必须有非空字符串的 description；每个参数的 description 自定，可有可无。**
 
 | 工具 | 参数（类型；约束） | 必填 |
 |---|---|---|
@@ -79,6 +79,7 @@
 | `computer` | `action`: 枚举 `left_click` `right_click` `type` `screenshot` `wait` `scroll` `key` `left_click_drag` `double_click` `triple_click` `zoom` `scroll_to` `hover`；`coordinate`: number[]，长度恰为 2；`text`: string；`duration`: number，0 ≤ 值 ≤ 30；`scroll_direction`: 枚举 `up` `down` `left` `right`；`scroll_amount`: number，1 ≤ 值 ≤ 30；`start_coordinate`: number[]，长度恰为 2；`region`: number[]，长度恰为 4；`scale`: number（无范围约束）；`repeat`: number，1 ≤ 值 ≤ 100；`ref`: string；`modifiers`: string；`tabId`: number | `action`、`tabId` |
 | `find` | `query`: string；`tabId`: number | `query` |
 | `form_input` | `ref`: string；`value`: string \| boolean \| number 三选一；`tabId`: number | `ref`、`value`、`tabId` |
+| `answer_dialog` | `tabId`: number；`dialogId`: string；`accept`: boolean；`promptText`: string | `tabId`、`dialogId`、`accept`（`accept` 不设缺省值：点「确定」可能无法撤销，必须由代理明确选择） |
 | `navigate` | `url`: string；`tabId`: number；`force`: boolean | `url`、`tabId` |
 | `browser_batch` | `actions`: 数组，元素是对象 `{ name: string, input: 对象（键为字符串、值任意） }`，元素内 `name`、`input` 都必填 | `actions` |
 | `resize_window` | `width?`: number；`height?`: number；`reset?`: boolean；`tabId`: number | `tabId`（宽高是否必需由插件按 `reset` 判断） |
@@ -106,7 +107,7 @@
 |---|---|---|
 | 标签管理 | `tabs_context_mcp` `tabs_create_mcp` `tabs_close_mcp` `tabs_close_group` | 6.1 |
 | 读页面 | `read_page` `get_page_text` | 6.2 |
-| 带 `output` 的动作 | `computer`（可带图）、`form_input` `navigate` `javascript_tool` `resize_window` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 6.3 |
+| 带 `output` 的动作 | `computer`（可带图）、`form_input` `answer_dialog` `navigate` `javascript_tool` `resize_window` `read_console_messages` `read_network_requests` `file_upload` `upload_image` `gif_creator` `webmcp_list` `webmcp_call` | 6.3 |
 | 本地查找 | `find` | 7 |
 | 批处理 | `browser_batch` | 8 |
 | 浏览器管理 | `list_connected_browsers` `select_browser` `switch_browser` | 9 |
@@ -180,6 +181,7 @@
 - 另有可读的标签清单，每个标签的 `tabId`、标题、网址都出现；
 - 标题与网址进入文字前经 `escapeJson` 处理（含 `<` 等字符的标题在结果里不得以原样出现，具体转成什么由 `escapeJson` 决定）；
 - 若该工具有「执行所在标签」（插件返回了 `tabId`），文中也要出现该 `tabId`；
+- 标签带非空 `dialog`（有网页弹窗开着）时，清单里另有一行写明弹窗说明（经 `escapeJson`）并提到 `answer_dialog`；
 - `availableTabs` 为空（会话的标签已全关）时，文中多一句提示：组里没有标签，要用标签先调 `tabs_create_mcp`；文案自定，需含 `tabs_create_mcp`；
 - 具体排版、项目符号、标题行文案**自定**。
 
@@ -238,7 +240,7 @@
 |---|---|
 | `actions` 为空数组 | 错误码 `batch_invalid_input` |
 | 某项 `name` 是 `browser_batch`（嵌套） | 错误码 `batch_invalid_input` |
-| 某项 `name` 不在 8.1 的名单里（包括 `tabs_close_group`、`list_connected_browsers`、`select_browser`、`switch_browser`、任何未知名） | 错误码 `batch_invalid_input` |
+| 某项 `name` 不在 8.1 的名单里（包括 `tabs_close_group`、`answer_dialog`（应答弹窗必须单独一次调用，先读到文字才能决定）、`list_connected_browsers`、`select_browser`、`switch_browser`、任何未知名） | 错误码 `batch_invalid_input` |
 | 某项 `input` 不是对象 / 缺 `name` 或 `input` / `actions` 不是数组 | 被 schema 拒绝（见 3.1），形态不约束 |
 
 多项同时不合法时报哪一项不约束。校验全部在执行任何一项之前完成。注意：选浏览器（5.1）先于这些校验，没有在线浏览器时报的是选浏览器的错。
@@ -250,7 +252,7 @@
 | 开始 | 先向插件发 `batch_begin`（`{}`） |
 | 每项 | 按顺序执行，每项的处理与它作为独立工具调用时一致（包括 `file_upload` 的分段、`find` 的本地查找流程），区别是：**项内不附标签块**（含 `tabs_context_mcp` 项本身：它在批内没有标签块文字） |
 | 一项成功 | 结果里加一个文字块，含该项的输出文字（可去首尾空白；块的排版、是否带序号 / 工具名自定）；该项若产生图片（`computer`），图片块紧跟在这个文字块之后 |
-| 一项抛错 | 加一个文字块，含该项错误的 message 和「后面还有几项没执行」的十进制数（0 也要写），之后**停止**，剩余项不执行；它前面有已执行的项时，还要说明那些项已经执行、不要重做；整个结果 `isError: true`。该文字块里除「未执行条数」外不得出现其他独立数字（以 `\b` 单词边界计） |
+| 一项抛错 | 加一个文字块，含该项错误的 message 和「后面还有几项没执行」的十进制数（0 也要写），之后**停止**，剩余项不执行；它前面有已执行的项时，还要说明那些项已经执行、不要重做；错误码以 `dialog_` 开头时，改为叫代理先处理弹窗、再只发没执行的项，不能叫它从这一项重来；整个结果 `isError: true`。该文字块里除「未执行条数」外不得出现其他独立数字（以 `\b` 单词边界计） |
 | 结束 | 无论全部成功还是中途出错，都向插件发 `batch_end`（`{}`）；`batch_end` 自身失败被忽略。批结束后（成功或出错），后续独立调用恢复附标签块 |
 | 末尾 | 在所有项之后追加**一个**标签块文字块（只此一次）。协议版本不一致时再追加一个提醒文字块 |
 | 全部成功 | `isError: false` |
