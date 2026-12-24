@@ -536,6 +536,15 @@ describe('formInput', () => {
     expect(await p.evaluate(() => (document.getElementById('c') as HTMLInputElement).checked)).toBe(true)
     expect((await events(p)).filter((e) => e.startsWith('click'))).toHaveLength(1)
   })
+  test('后台标签：页面 1.5 秒后才更新 → 成功；前台仍按 800 毫秒判为被拦', async () => {
+    const box = `<input type="checkbox" id="c" aria-label="#c#"
+      onclick="event.preventDefault(); setTimeout(() => { this.checked = true }, 1500)">`
+    const front = await setup(box)
+    expect((await fill(front.p, await front.ref('c'), true)).errorCode).toBe('input_invalid')
+    const back = await setup(box)
+    await back.p.evaluate(() => Object.defineProperty(document, 'hidden', { get: () => true }))
+    expect((await fill(back.p, await back.ref('c'), true)).error).toBeUndefined()
+  })
   test('复选框点击后被页面换成新元素 → ref_stale，不报成功', async () => {
     const { p, ref } = await setup(`<input type="checkbox" id="c" aria-label="#c#"
       onclick="event.preventDefault(); setTimeout(() => { this.outerHTML = this.outerHTML }, 50)">`)
