@@ -219,7 +219,7 @@
 | 步骤结果（可观察） | 要求 |
 |---|---|
 | 向插件读页 | 发 `read_page`，参数为 `{ filter: 'all', tabId: 客户端给的 tabId }`（客户端没给 `tabId` 时该键值为 `undefined`，即无标签 id）；不再额外查标签清单 |
-| 小模型 | 读页后发 `find_ai`，参数 `{ query, pageContent }`。回复 `enabled: true` → 文字 = 回复的 `text`（先），后接标签块，不再本地打分；回复缺 `enabled` 或为假 → 走下一行的本地路径；插件报错 → 原样作为错误结果（不退回本地），不附标签块；插件报 `unknown_method`（旧版插件）→ 视为未启用 |
+| 小模型 | 读页后发 `find_ai`，参数 `{ query, pageContent }`。回复 `enabled: true` → 文字 = 回复的 `text`（先），后接标签块，不再本地打分；回复缺 `enabled` 或为假 → 走下一行的本地路径；整页内容放不进一条消息（`message_too_large`）→ 走下一行的本地路径，代理没法拆这份数据；插件报错 → 原样作为错误结果（不退回本地），不附标签块；插件报 `unknown_method`（旧版插件）→ 视为未启用 |
 | 页面行（未启用时） | 对 `pageContent` 依次 `parseTree`、`findLocal(rows, query)`（`query` 为客户端的 `query` 参数） |
 | 成功（`formatFind` 返回 `ok: true`） | 文字含 `formatFind` 给的 `text`（先），后接标签块（带执行所在标签） |
 | 失败（`formatFind` 返回 `ok: false`） | 结果为错误，文字含 `formatFind` 给的 `error`；前缀自定；**不附标签块** |
@@ -302,10 +302,10 @@
 |---|---|
 | 所有 `files[i].data` 解码后的字节总数 **> 10485760**（字符串 `data` 才计；按解码后字节数计；测试以 base64 `==` / `=` 填充的两个边界为准） | `isError: true`，文字以错误码 `input_invalid` 开头，并含 `10 MB` 字样（建议拆成多次上传，文案自定）；**不发任何** `conn.call` |
 | 总数 ≤ 10485760（正好 10485760 字节通过） | 继续 |
-| 某个文件 `data` 长度（字符数）≤ 600000 | 该文件原样放进发给插件的 `files` |
-| 某个文件 `data` 长度 > 600000（600001 即分段） | 生成一个随机的非空字符串 key（两个文件的 key 不同）；把 `data` 按每段**不超过** 600000 字符顺序切段，逐段 `await` 地发 `upload_stash`，参数 `{ key, data: 段 }`；全部发完后，发给 `file_upload` 的该文件项**不含 `data`、含 `stash: key`**，其余字段（`name`、`mimeType` 等）保留。按顺序拼接各段必须还原原 `data` |
+| 某个文件的 `data` 长度（字符数），加上它前面已内联文件的合计，≤ 600000 | 该文件原样放进发给插件的 `files` |
+| 加起来 > 600000（只有一个文件时，600001 即分段） | 生成一个随机的非空字符串 key（两个文件的 key 不同）；把 `data` 按每段**不超过** 600000 字符顺序切段，逐段 `await` 地发 `upload_stash`，参数 `{ key, data: 段 }`；全部发完后，发给 `file_upload` 的该文件项**不含 `data`、含 `stash: key`**，其余字段（`name`、`mimeType` 等）保留。按顺序拼接各段必须还原原 `data` |
 | 分段中某次 `upload_stash` 失败 | 结果为错误（`isError: true`，文字为该错误 message），不再发 `file_upload` |
-| 多个文件 | 保持原顺序；只有超长的文件被分段，其余仍内联 |
+| 多个文件 | 保持原顺序；只有放不下的文件走暂存，其余仍内联。同一条 `file_upload` 消息里内联的 `data` 合计不超过 600000：每个都不大、合起来超过 1 MB 时，同样会断开连接 |
 
 `file_upload` 的 `ref`、`tabId`、`paths` 等其他参数原样转发。
 

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { launchingBrowser } from './launcher'
+import { tooLarge } from './message-size'
 import { socketDir } from './paths'
 
 const dir = socketDir()
@@ -12,8 +13,12 @@ const sockPath = join(dir, `${process.pid}.sock`)
 let nextId = 1
 const pending = new Map<number, { conn: Socket; id: unknown }>()
 
+// 太大时不发（发了 Chrome 会断开整条连接），返回错误
 function toChrome(obj: unknown) {
-  const body = Buffer.from(JSON.stringify(obj))
+  const text = JSON.stringify(obj)
+  const bad = tooLarge(text)
+  if (bad) return bad
+  const body = Buffer.from(text)
   const head = Buffer.alloc(4)
   head.writeUInt32LE(body.length)
   process.stdout.write(Buffer.concat([head, body]))
@@ -35,7 +40,10 @@ function onConn(conn: Socket) {
         if (typeof msg.sessionId === 'string') sids.add(msg.sessionId)
         const hid = nextId++
         pending.set(hid, { conn, id: msg.id })
-        toChrome({ ...msg, id: hid })
+        const error = toChrome({ ...msg, id: hid })
+        if (!error) continue
+        pending.delete(hid)
+        conn.write(JSON.stringify({ id: msg.id, error }) + '\n')
       } catch {}
     }
   })

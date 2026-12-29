@@ -484,6 +484,12 @@ describe('find', () => {
     expect(text(r)).toContain('Failed to find element: HTTP 500')
     expect(S.findCalls).toHaveLength(0)
   })
+  test('整页内容太大、发不给小模型：走本地，不把「数据太大」报给代理', async () => {
+    S.replies.set('find_ai', new Error('message_too_large: This request is 2000000 bytes'))
+    const r = await call('find', { query: 'q', tabId: 1 })
+    expect(r.isError).toBe(false)
+    expect(text(r)).not.toContain('message_too_large')
+  })
   test('旧插件不认 find_ai：当作未启用，走本地', async () => {
     S.replies.set('find_ai', new Error('unknown_method: no handler registered for "find_ai"'))
     const r = await call('find', { query: 'x' })
@@ -930,6 +936,16 @@ describe('file_upload 分段与总量限制', () => {
     await call('file_upload', { ref: 'r', tabId: 1, files: [{ data, name: 'x.bin' }] })
     expect(stashes().length).toBe(0)
     expect(sent().params.files[0].data).toBe(data)
+  })
+  test('几个文件单看都不超、合起来超：放不下的走暂存，一条消息里内联的合计 ≤ 600000', async () => {
+    const parts = ['a', 'b', 'c'].map((ch) => ({ name: `${ch}.bin`, mimeType: 'application/octet-stream', data: ch.repeat(400000) }))
+    await call('file_upload', { tabId: 1, ref: 'ref_1', files: parts })
+    const files = S.calls.find((c) => c.method === 'file_upload')!.params.files
+    expect(files[0].data).toBe(parts[0].data)
+    for (const i of [1, 2]) {
+      expect(files[i].data).toBeUndefined()
+      expect(stashes().filter((s) => s.params.key === files[i].stash).map((s) => s.params.data).join('')).toBe(parts[i].data)
+    }
   })
   test('data 600001 字符：分两段，每段 ≤ 600000，拼起来等于原文，文件项换成 stash', async () => {
     const data = Array.from({ length: 600001 }, (_, i) => String.fromCharCode(65 + (i % 26))).join('')

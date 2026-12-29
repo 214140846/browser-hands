@@ -73,7 +73,7 @@ const forward =
 const MAX_UPLOAD_BYTES = 10485760
 const INLINE_LIMIT = 600000
 
-// file_upload：先算总字节，再把超长文件分段暂存，发给插件的文件项只带 stash 引用
+// file_upload：先算总字节，再把放不进一条消息的文件分段暂存，发给插件的文件项只带 stash 引用
 async function prepareUpload(c: Ctx, a: any) {
   if (!Array.isArray(a.files)) return a
   const decoded = (s: string) => Math.floor((s.length * 3) / 4) - (s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0)
@@ -81,8 +81,10 @@ async function prepareUpload(c: Ctx, a: any) {
   for (const f of a.files) if (typeof f.data === 'string') total += decoded(f.data)
   if (total > MAX_UPLOAD_BYTES) throw new Error('input_invalid: uploads are limited to 10 MB in total; split the files across several calls.')
   const files: any[] = []
+  let inline = 0 // 几个文件走同一条消息，要合起来算
   for (const f of a.files) {
-    if (typeof f.data !== 'string' || f.data.length <= INLINE_LIMIT) {
+    if (typeof f.data !== 'string' || inline + f.data.length <= INLINE_LIMIT) {
+      inline += f.data?.length ?? 0
       files.push(f)
       continue
     }
@@ -145,9 +147,9 @@ const pageText: Handler = async (c, a) => {
 // find：读页 → 先问插件有没有启用小模型（密钥只在插件里）；没启用就本地关键词打分
 const findHandler: Handler = async (c, a) => {
   const page = await plug(c, 'read_page', { filter: 'all', tabId: a.tabId })
-  // 旧版插件不认 find_ai（unknown_method）按未启用处理
+  // 旧版插件不认 find_ai（unknown_method）、整页内容超过一条消息的上限（message_too_large）：都按未启用处理
   const ai = await plug(c, 'find_ai', { query: a.query, pageContent: page.pageContent }).catch((e) => {
-    if (msgOf(e).startsWith('unknown_method')) return undefined
+    if (/^(unknown_method|message_too_large)/.test(msgOf(e))) return undefined
     throw e
   })
   if (ai?.enabled === true) return { text: String(ai.text), tabs: { exec: page.tabId as number } }
