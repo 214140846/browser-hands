@@ -78,6 +78,10 @@ export async function refreshInfo() {
   )
 }
 
+// 正在用的那条断了，编号相同的这个能不能当成它接着用
+const otherAccount = (b?: Browser) => !!(b?.info.email && current?.info.email && b.info.email !== current.info.email)
+const resumes = (b: Browser) => b.info.profileId === selected && !twins.has(selected) && !otherAccount(b)
+
 const silentNote = () => (silent ? `${silent} more connected ${silent > 1 ? 'browsers' : 'browser'} did not answer, so it is not known which ${silent > 1 ? 'they are' : 'one it is'}.` : '')
 
 export function describe(list = online()) {
@@ -88,14 +92,14 @@ export function describe(list = online()) {
     osPlatform: b.info.platform ?? '',
     isLocal: true,
     onThisComputer: true,
-    inUse: inUse() ? b === current : b.info.profileId === selected && !twins.has(selected),
+    inUse: inUse() ? b === current : resumes(b),
     extensionVersion: b.info.extensionVersion,
   }))
   const lines = rows.map((r) => `  • ${r.name}${r.email && r.email !== r.name ? ` <${r.email}>` : ''} (deviceId ${r.deviceId}, ${r.osPlatform})${r.inUse ? ' [current]' : ''}`)
   return `${JSON.stringify({ browsers: rows })}\n\nOnline browsers:\n${lines.join('\n') || '  (none)'}${silent ? `\n${silentNote()}` : ''}`
 }
 
-const twinError = (id: string) => `Two browsers were online with the same deviceId ${id}, so it is not clear which one you want, and nothing was run. This happens when a browser profile was copied. Ask the user to close one of them, then call select_browser again. To fix it for good, remove and reinstall the extension in one of them.`
+const twinError = (id: string) => `Two browsers were online with the same deviceId ${id}, so it is not clear which one you want, and nothing was run. This happens when a browser profile was copied. Either call switch_browser, so that the user clicks Connect in the right one, or ask the user to close one of them and then call select_browser again. To fix it for good, remove and reinstall the extension in one of them.`
 
 function use(b: Browser) {
   selected = b.info.profileId
@@ -105,8 +109,7 @@ function use(b: Browser) {
 // 不在线也先记下：agent 已经说了要用哪个，等它连上再用，不能回退到别的
 export function select(deviceId: string) {
   const same = online().filter((x) => x.info.profileId === deviceId)
-  if (same.length < 2) twins.delete(deviceId)
-  if (same.length === 1) return void use(same[0])
+  if (same.length === 1) return void (twins.delete(deviceId), use(same[0]))
   if (selected !== deviceId || same.length) current = null
   selected = deviceId
   if (same.length) throw new Error((twins.add(deviceId), twinError(deviceId)))
@@ -143,8 +146,7 @@ export function pick(): Pick {
     if (now) return { browser: now }
     if (twins.has(selected)) return { code: 'select_browser', error: `select_browser: ${twinError(selected)}\n${describe(list)}` }
     const b = list.find((x) => x.info.profileId === selected)
-    const [was, is] = [current?.info.email, b?.info.email]
-    if (was && is && was !== is) return { code: 'select_browser', error: `select_browser: the browser with deviceId ${selected} is back, but it is signed in to a different account (${is}, before ${was}). It may be another browser with a copied profile, so nothing was run. If it is the one you want, choose it with select_browser.\n${describe(list)}` }
+    if (otherAccount(b)) return { code: 'select_browser', error: `select_browser: the browser with deviceId ${selected} is back, but it is signed in to a different account (${b!.info.email}, before ${current!.info.email}). It may be another browser with a copied profile, so nothing was run. If it is the one you want, choose it with select_browser.\n${describe(list)}` }
     if (b) return { browser: use(b) }
     const who = current ? `"${browserName(current.info)}" (deviceId ${selected})` : `with deviceId ${selected}`
     return {
