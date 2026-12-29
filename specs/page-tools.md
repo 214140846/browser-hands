@@ -37,7 +37,7 @@
 | `./viewport.js` | `emulateViewport` / `clearViewport` | 见 `specs/viewport.md` | 开启并返回实测值 / 关闭 |
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定操作哪个标签（调用方给了 `tabId` 就用它，否则用会话主标签） |
 
-用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传；都经 `limits.js` 的 `api` 调用，5 秒没回应报 `browser_timeout`。
+用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传；都经 `limits.js` 的 `api` 调用，10 秒没回应报 `browser_timeout`。
 
 `signal`：执行脚本、往页面放文件之前检查，已中止（整次调用已超时、用户点了 Stop）就抛 `stopped`，不再执行。
 

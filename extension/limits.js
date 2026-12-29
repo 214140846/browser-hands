@@ -3,11 +3,11 @@
 // server 也导入本文件：导入时不碰 chrome。行为见 specs/limits.md。
 import { withTimeout } from './errors.js'
 
-export const API_LIMIT_MS = 5000
+export const API_LIMIT_MS = 10000 // 机器满载（负载 100）时，查一次标签实测会超过 5 秒
 export const SERVER_GRACE_MS = 5000
 
 const CALL_MS = 45000
-const TABS_MS = 20000 // 只动标签和分组、不碰页面的方法
+const TABS_MS = 30000 // 只动标签和分组、不碰页面的方法：要装得下连着两次没回话的接口
 const LONG_CALL_MS = 50000 // javascript_tool 自己的脚本上限是 40 + 5 秒；navigate 自己最多等 32 秒加载，挂调试器还可能要 10 秒
 const GIF_EXPORT_MS = 170000 // 合成 120 秒 + 下载 30 秒，再留余量
 const PER_KEY_MS = 30
@@ -52,6 +52,25 @@ export const api = new Proxy({}, {
     get: (_n, name) => (...args) => limited(`chrome.${ns}.${name}`, () => chrome[ns][name](...args)),
   }),
 })
+
+/**
+ * 读标签：不存在返回 null；浏览器没回话照样抛错。两者必须分开 —— 把「没回话」当成「标签已关」，
+ * 会话就会丢掉自己的标签，换站检查也会不查就放行。
+ */
+export const getTab = (id) =>
+  api.tabs.get(id).catch((e) => {
+    if (e?.code === 'browser_timeout') throw e
+    return null
+  })
+
+/** 开标签。放弃等待之后浏览器才开出来的，立刻关掉：没有会话认领，只会留在用户的标签栏里 */
+export function createTab(props) {
+  const job = Promise.resolve(chrome.tabs.create(props))
+  return limited('chrome.tabs.create', () => job).catch((e) => {
+    if (e?.code === 'browser_timeout') job.then((t) => chrome.tabs.remove(t.id)).catch(() => {})
+    throw e
+  })
+}
 
 // ---------- 一次调用走到哪了 ----------
 const INPUT_NOTE = {

@@ -4,12 +4,12 @@ import { describe, expect, test } from 'bun:test'
   tabs: { get: async (id: number) => ({ id }), query: () => new Promise(() => {}), remove: () => { throw new Error('sync boom') }, create: async () => { throw new Error('No window with id: 9.') } },
 }
 const mod = (await import('../../extension/limits.js')) as any
-const { api, API_LIMIT_MS, callLimitMs, limited, makeTrail, SERVER_GRACE_MS } = mod
+const { api, API_LIMIT_MS, callLimitMs, createTab, getTab, limited, makeTrail, SERVER_GRACE_MS } = mod
 const caught = (p: Promise<unknown>) => p.then(() => { throw new Error('expected rejection') }, (e) => e)
 
 test('导出面', () => {
-  expect(Object.keys(mod).sort()).toEqual(['API_LIMIT_MS', 'SERVER_GRACE_MS', 'api', 'callLimitMs', 'limited', 'makeTrail'])
-  expect([API_LIMIT_MS, SERVER_GRACE_MS]).toEqual([5000, 5000])
+  expect(Object.keys(mod).sort()).toEqual(['API_LIMIT_MS', 'SERVER_GRACE_MS', 'api', 'callLimitMs', 'createTab', 'getTab', 'limited', 'makeTrail'])
+  expect([API_LIMIT_MS, SERVER_GRACE_MS]).toEqual([10000, 5000])
 })
 
 describe('limited', () => {
@@ -33,7 +33,25 @@ describe('limited', () => {
     const t = Date.now()
     expect((await caught(api.tabs.query({}))).message).toContain('chrome.tabs.query')
     expect(Date.now() - t).toBeLessThan(API_LIMIT_MS + 500)
-  }, 7000)
+  }, 12000)
+})
+
+describe('getTab / createTab', () => {
+  const swap = async (over: any, fn: () => Promise<void>) => { const t = (globalThis as any).chrome.tabs; const old = { ...t }; Object.assign(t, over); try { await fn() } finally { Object.assign(t, old) } }
+  test('标签不存在返回 null；浏览器没回话要抛错，不能当成不存在', async () => {
+    await swap({ get: async () => { throw new Error('No tab with id: 3.') } }, async () => expect(await getTab(3)).toBeNull())
+    await swap({ get: () => new Promise(() => {}) }, async () => expect((await caught(getTab(3))).code).toBe('browser_timeout'))
+  }, 12000)
+  test('放弃等待之后才开出来的标签：立刻关掉，不留在用户的标签栏里', async () => {
+    const removed: number[] = []
+    let open!: (t: any) => void
+    await swap({ create: () => new Promise((r) => (open = r)), remove: async (id: number) => void removed.push(id) }, async () => {
+      expect((await caught(createTab({}))).code).toBe('browser_timeout')
+      open({ id: 77 })
+      await Bun.sleep(5)
+      expect(removed).toEqual([77])
+    })
+  }, 12000)
 })
 
 describe('callLimitMs', () => {

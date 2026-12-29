@@ -38,7 +38,7 @@
 | `./sessions.js` | `closeSession` | `(sessionId: string) => Promise<object>` | 清理会话；其结果就是 `session_closed` 的结果 |
 | `./sessions.js` | `closeGroup` | `(sessionId: string) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
 | `./sessions.js` | `reopen` | `(s) => Promise<number>` | 会话标签已全关时新开主标签（和组），返回主标签 id |
-| `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）。`stage` 只用于报错文字 |
+| `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）；浏览器没回话时 reject（`browser_timeout`），动作不执行。`stage` 只用于报错文字 |
 | `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, abort(): void, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；`abort()` 只中止 `signal`，不算用户点了 Stop；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
 | `./indicator.js` | `abortCalls` | `(sessionId?: string) => void` | 中止该会话（不给则全部）进行中的调用；不算用户点 Stop |
 | `./limits.js` | `api` / `limited` / `callLimitMs` / `makeTrail` | 见 `specs/limits.md` | 所有时限 |

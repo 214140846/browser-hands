@@ -8,7 +8,7 @@ const groups = new Map<number, any>()
 const store: any = {}
 let nextId = 10
 let wins: any[] = []
-const stalled = { group: (_id: number) => false, query: (_w?: number) => false, update: false }
+const stalled = { group: (_id: number) => false, query: (_w?: number) => false, update: false, tabs: false, win: false }
 const pick = (o: any, k: any) => Object.fromEntries([k].flat().filter((x: string) => x in o).map((x: string) => [x, o[x]]))
 const area = (o: any) => ({ get: async (k: any) => pick(o, k), set: async (v: any) => void Object.assign(o, structuredClone(v)) })
 const quiet = { addListener() {} }
@@ -18,9 +18,9 @@ const chrome: any = {
   tabs: {
     onCreated: quiet,
     onRemoved: quiet,
-    get: async (id: number) => { if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`); return { ...tabs.get(id)! } },
-    create: async ({ windowId }: any) => { const t = { id: ++nextId, windowId, groupId: -1 }; tabs.set(t.id, t); return { ...t } },
-    query: async (q: any) => [...tabs.values()].filter((t) => (q.groupId === undefined || t.groupId === q.groupId) && (q.windowId === undefined || t.windowId === q.windowId)),
+    get: async (id: number) => { if (stalled.tabs) return never(); if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`); return { ...tabs.get(id)! } },
+    create: async ({ windowId, active }: any) => { const t = { id: ++nextId, windowId, groupId: -1, active }; tabs.set(t.id, t); return { ...t } },
+    query: async (q: any) => stalled.tabs || (stalled.win && q.windowId !== undefined) ? never() : [...tabs.values()].filter((t) => (q.groupId === undefined || t.groupId === q.groupId) && (q.windowId === undefined || t.windowId === q.windowId)),
     remove: async (id: number) => void tabs.delete(id),
     group: async ({ tabIds, groupId }: any) => {
       if (stalled.group(tabIds[0])) return never()
@@ -41,7 +41,7 @@ const chrome: any = {
 ;(globalThis as any).chrome = chrome
 const { setBrowser } = (await import('../../extension/browser.js')) as any
 await setBrowser('chrome')
-const { beginCall, endCall, closeSession, listTabs, setTask, sweepOrphans } = (await import('../../extension/sessions.js')) as any
+const { admit, beginCall, closeGroup, endCall, closeSession, listTabs, setTask, sweepOrphans } = (await import('../../extension/sessions.js')) as any
 const timed = async (p: Promise<any>) => { const t = Date.now(); const v = await p; return { v, ms: Date.now() - t } }
 
 beforeEach(() => {
@@ -49,6 +49,8 @@ beforeEach(() => {
   stalled.group = () => false
   stalled.query = () => false
   stalled.update = false
+  stalled.tabs = false
+  stalled.win = false
 })
 afterEach(async () => { for (const id of ['A', 'B']) await closeSession(id) })
 
@@ -61,15 +63,15 @@ test('一个会话的分组调用卡住时，别的会话照常开工', async ()
   expect(b.ms).toBeLessThan(500)
   expect(b.v.groupId).toBeGreaterThan(0)
   await a
-}, 9000)
+}, 14000)
 test('浏览器不回分组调用：标签照常可用，会话改记标签清单', async () => {
   stalled.group = () => true
   const { v: s, ms } = await timed(beginCall('A'))
-  expect(ms).toBeLessThan(6500)
+  expect(ms).toBeLessThan(11500)
   expect((await listTabs(s)).map((t: Tab) => t.id)).toEqual([s.mainTabId])
   endCall(s)
   expect((await timed(beginCall('A'))).ms).toBeLessThan(200) // 之后不再去碰分组接口
-}, 9000)
+}, 14000)
 test('改组名不返回：最多耽误 1 秒，而且不会每次调用都再等一遍', async () => {
   stalled.update = true
   expect((await timed(beginCall('A'))).ms).toBeLessThan(1500)
@@ -84,3 +86,22 @@ test('有 0×0 的空壳窗口：不在里面开标签，查组也不碰它', as
   expect(groups.get(s.groupId).title).toContain('job')
   expect((await timed(sweepOrphans())).ms + ms).toBeLessThan(500)
 }, 5000)
+test.each(['标签组', '标签清单'])('%s模式：查标签一时没回话，只有这次调用失败，会话的标签不会丢', async (mode) => {
+  stalled.group = () => mode === '标签清单'
+  const s = await beginCall('A')
+  const main = s.mainTabId
+  stalled.tabs = true
+  const errs = await Promise.all([beginCall('A'), admit(s, main), closeGroup('A')].map((p) => p.then(() => 'ok', (e: any) => e.code)))
+  expect(errs).toEqual(['browser_timeout', 'browser_timeout', 'browser_timeout']) // 不能说成「不是本会话的标签」或「已关 0 个」
+  stalled.tabs = false
+  expect((await beginCall('A')).mainTabId).toBe(main)
+  await admit(s, main)
+}, 45000)
+test('关标签前查不到窗口里还有没有别的标签：补开的空标签留在后台，不切走用户正看的', async () => {
+  const s = await beginCall('A')
+  const main = s.mainTabId
+  stalled.win = true
+  await closeGroup('A')
+  expect(tabs.has(main)).toBe(false)
+  expect(tabs.get(nextId)).toMatchObject({ windowId: 1, active: false })
+}, 14000)

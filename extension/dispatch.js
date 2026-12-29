@@ -4,7 +4,7 @@ import { redactUrl, redactTitle } from './redact.js'
 import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
 import { abortCalls, CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
-import { api, callLimitMs, limited, makeTrail } from './limits.js'
+import { api, callLimitMs, createTab, limited, makeTrail } from './limits.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
 import { navigate as navigateTab } from './navigate.js'
 import { observe } from './observe.js'
@@ -511,7 +511,7 @@ async function tabsContext(params, s) {
 async function tabsCreate(_params, s) {
   // 会话的标签已全关（组已消失）：新开的标签就是新组的主标签
   if (!(await listTabs(s)).length) return { tabId: await reopen(s), title: '', url: 'about:blank' }
-  const tab = await api.tabs.create({ windowId: s.windowId, active: false, url: 'about:blank' })
+  const tab = await createTab({ windowId: s.windowId, active: false, url: 'about:blank' })
   await joinGroup(s, tab.id)
   return { tabId: tab.id, title: '', url: 'about:blank' }
 }

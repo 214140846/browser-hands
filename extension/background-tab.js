@@ -3,7 +3,7 @@
 import { send, withDebugger } from './debugger.js'
 import { browserKind } from './browser.js'
 import { joinGroup, tracksTabIds } from './sessions.js'
-import { api, limited } from './limits.js'
+import { api, createTab, limited } from './limits.js'
 import { setWaker } from './inject.js'
 
 // ---------- 小工具 ----------
@@ -268,9 +268,9 @@ export async function finishClickInterception(token, session) {
     const ids = []
     for (const [i, url] of urls.entries()) {
       let tab = await soft(() =>
-        api.tabs.create({ url, active: false, windowId: token.windowId, openerTabId: token.tabId, index: token.index + 1 + i }),
+        createTab({ url, active: false, windowId: token.windowId, openerTabId: token.tabId, index: token.index + 1 + i }),
       )
-      if (!tab) tab = await soft(() => api.tabs.create({ url, active: false }))
+      if (!tab) tab = await soft(() => createTab({ url, active: false }))
       if (!tab || typeof tab.id !== 'number' || tab.windowId !== token.windowId) continue
       if (session && tracksTabIds(session)) {
         // 清单模式（Arc）：没有组，直接记进本会话
