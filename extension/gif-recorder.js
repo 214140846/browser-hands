@@ -3,7 +3,8 @@
 import { screenshot, getContext, setContext, toViewport } from './screenshot.js'
 import { withBackground, wakeHidden } from './background-tab.js'
 import { sessionClosedHooks } from './sessions.js'
-import { inject } from './inject.js'
+import { checkAbort } from './abort.js'
+import { inject, timeLeft } from './inject.js'
 import { api } from './limits.js'
 
 // ---------- 常量 ----------
@@ -258,12 +259,12 @@ function dropIntoPage(b64, name, x, y, until) {
   return { dropped: name }
 }
 
-async function dropTo(tabId, gifResult, filename, [x, y]) {
-  const results = await inject({ target: { tabId }, func: dropIntoPage, args: (until) => [gifResult.base64, filename, x, y, until] })
+async function dropTo(tabId, gifResult, filename, [x, y], signal) {
+  const results = await inject({ target: { tabId }, func: dropIntoPage, args: (until) => [gifResult.base64, filename, x, y, until] }, timeLeft(signal))
   if (!results?.[0]?.result) throw new Error('page did not accept the dropped GIF')
 }
 
-async function exportGif(p, name, tabId) {
+async function exportGif(p, name, tabId, signal) {
   const toDisk = p.download === true
   const hasPoint = Array.isArray(p.coordinate) && p.coordinate.length === 2
   if (!toDisk && !hasPoint) throw badParams('export: pass download: true to save the file, or coordinate [x, y] to drop it on the page')
@@ -279,7 +280,8 @@ async function exportGif(p, name, tabId) {
   try {
     const gifResult = await askCompose(frames, options)
     try {
-      const where = toDisk ? await downloadTo(gifResult.blobUrl, filename) : (await dropTo(tabId, gifResult, filename, point), filename)
+      checkAbort(signal) // 合成可能很久，期间整次调用也许已经报错
+      const where = toDisk ? await downloadTo(gifResult.blobUrl, filename) : (await dropTo(tabId, gifResult, filename, point, signal), filename)
       summary = `GIF ready - ${frames.length} frame(s), ${gifResult.width}x${gifResult.height}, ${gifResult.size} B; ${toDisk ? 'saved at' : 'dropped onto page as'} ${where}`
     } finally {
       release(gifResult.blobUrl)
@@ -291,7 +293,7 @@ async function exportGif(p, name, tabId) {
   return summary
 }
 
-export async function gifCreator(p, s, tabId) {
+export async function gifCreator(p, s, tabId, signal) {
   const verb = p?.action
   if (!verb) throw badParams(`gif_creator: action is required (one of ${ACTIONS.join(' | ')})`)
   if (!ACTIONS.includes(verb)) throw badParams(`gif_creator: "${verb}" is not an action; pick one of ${ACTIONS.join(' | ')}`)
@@ -316,6 +318,6 @@ export async function gifCreator(p, s, tabId) {
       return { output: `Reel wiped: ${n} frame(s) discarded, recorder off.` }
     }
     default:
-      return { output: await exportGif(p, name, tabId) }
+      return { output: await exportGif(p, name, tabId, signal) }
   }
 }

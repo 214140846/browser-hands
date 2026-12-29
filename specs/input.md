@@ -10,7 +10,7 @@
 | `modifierMask` | `names: string`（用 `+` 连接的修饰键名） | `number`，0–15 的整数 |
 | `isZoomChord` | `chord: string` | `boolean` |
 | `click` | `tabId: number, x: number, y: number, button?: 'left' \| 'right' \| 'middle', count?: number, modifiers?: number, before?: () => Promise<unknown>, signal?: AbortSignal` | `Promise<unknown>` |
-| `hover` | `tabId: number, x: number, y: number` | `Promise<unknown>` |
+| `hover` | `tabId: number, x: number, y: number, signal?: AbortSignal` | `Promise<unknown>` |
 | `wheel` | `tabId: number, x: number, y: number, deltaX: number, deltaY: number, signal?: AbortSignal` | `Promise<unknown>` |
 | `drag` | `tabId: number, from: [number, number], to: [number, number], signal?: AbortSignal` | `Promise<void>` |
 | `type` | `tabId: number, text: string, signal?: AbortSignal` | `Promise<unknown>` |
@@ -29,7 +29,7 @@
 | `./errors.js` | `withTimeout` | `(promise, ms, makeError) => Promise` | 按下期间单条命令的 30 秒上限 |
 | `./abort.js` | `checkAbort` | `(signal?: AbortSignal) => void` | 信号已中止时同步抛 `code === 'stopped'` 的 Error，否则什么都不做 |
 | `./dom-input.js` | `domClick` | `(tabId, x, y, button, count, before?, signal?) => Promise<unknown>`；内部会先调 `before`；每次按下之后查 `signal`，已中止就抛 `stopped`，不再松开和点击 | 点击兜底 |
-| `./dom-input.js` | `domHover` | `(tabId, x, y) => Promise<unknown>` | 悬停兜底 |
+| `./dom-input.js` | `domHover` | `(tabId, x, y, signal?) => Promise<unknown>` | 悬停兜底 |
 | `./dom-input.js` | `domWheel` | `(tabId, x, y, deltaX, deltaY, signal?) => Promise<unknown>` | 滚轮兜底。各兜底收到的 `signal` 只用来算注入的上限（`timeLeft`，见 `specs/inject.md`） |
 | `./dom-input.js` | `domText` | `(tabId, text, signal?) => Promise<unknown>` | 输入文字 / 插入文字兜底 |
 | `./dom-input.js` | `domKey` | `(tabId, chord, signal?) => Promise<unknown>` | 按键兜底 |
@@ -211,7 +211,7 @@ Mac 上附带编辑命令的来由：macOS 版 Chrome 收到合成按键时不�
 | 调用 | 兜底 | 入参 |
 |---|---|---|
 | `click(t, x, y, button, count, modifiers, before, signal)` | `domClick` | `(t, x, y, button, count, before, signal)`，修饰位丢弃（页面内模拟不支持）；`button` / `count` 缺省同第 1 节 |
-| `hover(t, x, y)` | `domHover` | 原样 |
+| `hover(t, x, y, signal)` | `domHover` | 原样 |
 | `wheel(t, x, y, dx, dy, signal)` | `domWheel` | 原样 |
 | `type(t, text, signal)` / `insertText(t, text)` | `domText` | `(t, text, signal)` |
 | `key(t, chord, signal)` | `domKey` | `(t, chord, signal)`，原串 |

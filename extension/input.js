@@ -143,8 +143,8 @@ export function click(tabId, x, y, button = 'left', count = 1, modifiers = 0, be
   )
 }
 
-export function hover(tabId, x, y) {
-  return route(() => mouseEvent(tabId, 'mouseMoved', x, y, { buttons: 0 }), () => domHover(tabId, x, y))
+export function hover(tabId, x, y, signal) {
+  return route(() => mouseEvent(tabId, 'mouseMoved', x, y, { buttons: 0 }), () => domHover(tabId, x, y, signal))
 }
 
 export function wheel(tabId, x, y, deltaX, deltaY, signal) {

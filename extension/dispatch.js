@@ -425,7 +425,7 @@ const ACTIONS = {
     await c.recheck('hover')
     const [x, y] = await resolvePoint(c, 'hover')
     await pointIndicator(c.tabId, x, y, CURSOR_WAIT_MS)
-    await step(c.tabId, () => hover(c.tabId, x, y))
+    await step(c.tabId, () => hover(c.tabId, x, y, c.signal))
     return { output: `hover @ ${describePoint(c.params)}` }
   },
   left_click_drag: async (c) => {
@@ -572,7 +572,7 @@ const METHODS = {
   answer_dialog: [O, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await answerDialog(resolveTabId(p, s), p)) })],
   jev_observe: [P, (p, s, _g, signal) => observe(resolveTabId(p, s), { max: p.max }, signal)],
   jev_task_release: [O, taskRelease],
-  gif_creator: [P, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await gifCreator(p, s, resolveTabId(p, s))) })],
+  gif_creator: [P, async (p, s, _g, signal) => ({ tabId: resolveTabId(p, s), ...(await gifCreator(p, s, resolveTabId(p, s), signal)) })],
   batch_begin: [O, (_p, s) => (beginBatch(s?.id), {})],
   batch_end: [O, (_p, s) => (endBatch(s?.id), {})],
   read_console_messages: [P, (p, s) => readConsole(p, s, undefined)],

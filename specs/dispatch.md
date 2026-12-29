@@ -50,9 +50,9 @@
 | `./navigate.js` | `navigate` | `(tabId: number, params: object, signal?: AbortSignal) => Promise<{ output: string }>` | `navigate` 工具的实际执行 |
 | `./observe.js` | `observe` | `(tabId: number, opts: { max?: number }, signal?: AbortSignal) => Promise<object>` | `jev_observe` 的实际执行；`max` 为 `undefined` 时它自己用缺省值 |
 | `./gif-recorder.js` | `recordAction` | `(s: Session, tabId: number, tool: 'computer' \| 'navigate', params: object, result: object) => Promise<void>`，永不 reject | 录制开启时给动作存帧 |
-| `./gif-recorder.js` | `gifCreator` | `(params: object, s: Session, tabId: number) => Promise<{ output: string }>` | `gif_creator` 的实际执行 |
+| `./gif-recorder.js` | `gifCreator` | `(params: object, s: Session, tabId: number, signal?: AbortSignal) => Promise<{ output: string }>` | `gif_creator` 的实际执行 |
 | `./input.js` | `click` | `(tabId, x, y, button: 'left' \| 'right', count: number, modifiers: number, before?: () => unknown, signal?: AbortSignal) => Promise<unknown>` | 点击；坐标已是视口像素。`before` 在鼠标按下前被调用，抛错则中止按下并 reject。`signal` 在按下期间中止时，目标不会被点到 |
-| `./input.js` | `hover` | `(tabId, x, y) => Promise<unknown>` | 悬停 |
+| `./input.js` | `hover` | `(tabId, x, y, signal?: AbortSignal) => Promise<unknown>` | 悬停 |
 | `./input.js` | `type` | `(tabId, text: string, signal?: AbortSignal) => Promise<unknown>` | 输入文字 |
 | `./input.js` | `key` | `(tabId, chord: string, signal?: AbortSignal) => Promise<unknown>` | 按下并抬起一个键 / 组合键 |
 | `./input.js` | `wheel` | `(tabId, x, y, deltaX: number, deltaY: number, signal?: AbortSignal) => Promise<unknown>` | 滚轮，像素 |
@@ -384,7 +384,7 @@
 | `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
 | `navigate` | `navigate(tabId, params, signal)`（`params` 内容原样交给它）；成功后 `recordAction(s, tabId, 'navigate', params, 结果)` 并等它完成；返回 `{ tabId, ...结果 }`，若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具则另附非空字符串 `webmcpHint`（探测异常静默忽略）。失败：错误透传，不记帧 |
 | `jev_observe` | `observe(tabId, { max: params.max }, signal)`——对象里只有 `max` 这一个键，`params.max` 没给就是 `undefined`（不代为填缺省）；结果**原样**返回，不加 `tabId` |
-| `gif_creator` | `gifCreator(params, s, tabId)`；返回 `{ tabId, ...结果 }` |
+| `gif_creator` | `gifCreator(params, s, tabId, signal)`；返回 `{ tabId, ...结果 }` |
 | `batch_begin` / `batch_end` | 分别调一次 `beginBatch(s.id)` / `endBatch(s.id)`，返回 `{}`。这对调用供 MCP 的 `browser_batch` 圈定一批；批内截图的坐标上下文何时生效由截图模块处理，本模块只负责开关 |
 | `javascript_tool` | `javascriptTool(params, s, 守卫, signal)`，结果原样返回 |
 | `file_upload` / `upload_image` | `fileUpload(params, s, 守卫, signal)` / `uploadImage(params, s, 守卫, signal)`，结果原样返回 |

@@ -843,7 +843,8 @@ describe('navigate / jev_observe / gif_creator / batch', () => {
   test('gif_creator：交给录制模块，结果并上 tabId', async () => {
     const p = { action: 'export' }
     expect(await H('gif_creator', p)).toEqual({ tabId: 100, output: 'gif done' })
-    expect(first('gifCreator').args).toEqual([p, sess(), 100])
+    expect(first('gifCreator').args.slice(0, 3)).toEqual([p, sess(), 100])
+    expect(first('gifCreator').args[3]).toBeInstanceOf(AbortSignal)
   })
   test('batch_begin / batch_end：各开关一次批次，返回 {}', async () => {
     expect(await H('batch_begin', {})).toEqual({})
@@ -1054,7 +1055,7 @@ describe('computer：hover / type', () => {
     const r = await C({ action: 'hover', coordinate: [5.5, 6] })
     expectLabel(first('toViewport').args[2])
     expect(first('pointIndicator').args).toEqual([100, 11, 12, 250])
-    expect(first('input.hover').args).toEqual([100, 11, 12])
+    expect(first('input.hover').args.slice(0, 3)).toEqual([100, 11, 12])
     expect(f.named('beginClickInterception')).toHaveLength(0)
     expect(r.output).toMatch(/\b6\b/)
   })

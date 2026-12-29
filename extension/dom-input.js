@@ -82,7 +82,7 @@ export async function domClick(tabId, x, y, button, count, before, signal) {
     await run(tabId, 'release', step, signal)
   }
 }
-export const domHover = (tabId, x, y) => run(tabId, 'hover', { x, y })
+export const domHover = (tabId, x, y, signal) => run(tabId, 'hover', { x, y }, signal)
 export const domWheel = (tabId, x, y, dx, dy, signal) => run(tabId, 'wheel', { x, y, dx, dy }, signal)
 export const domText = (tabId, text, signal) => run(tabId, 'text', { text }, signal)
 export async function domKey(tabId, chord, signal) {

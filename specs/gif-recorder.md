@@ -10,7 +10,7 @@
 |---|---|---|
 | `isRecording` | `name: string`（会话名） | `boolean`，同步 |
 | `recordAction` | `s: { name: string } \| undefined, tabId: number, tool: 'computer' \| 'navigate', p: object, result: object \| undefined` | `Promise<void>`，**永不 reject** |
-| `gifCreator` | `p: object, s: { name: string }, tabId: number` | `Promise<{ output: string }>`，只有 `output` 一个键；出错一律 reject |
+| `gifCreator` | `p: object, s: { name: string }, tabId: number, signal?: AbortSignal` | `Promise<{ output: string }>`，只有 `output` 一个键；出错一律 reject |
 
 只有这 3 个导出。
 
@@ -174,6 +174,8 @@
 - 导出的帧数（十进制整数）；
 - GIF 尺寸，写成 `<宽>x<高>`（小写 x，前后无空格，宽高取合成结果）；
 - 下载时：最终落盘路径（见第 8 节）；拖放时：文件名。
+
+合成完、拖放或下载之前先查 `signal`：合成期间整次调用已中止（超时、断线、Stop）就 reject `stopped`，不再拖放也不下载，帧留着可以重试。拖放的注入上限用 `timeLeft(signal)`（见 `specs/inject.md`）。
 
 ## 7. 与 offscreen 合成页的消息协议（与 offscreen 共享的契约，以本规格为准）
 

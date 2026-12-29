@@ -26,7 +26,7 @@
 
 有副作用的页内函数（填表、点击、拖放、执行页面工具）必须收 `until` 并在开头检查：`Date.now() > until` 时什么都不做。冻结的标签解冻后，排队的脚本会全部执行，可能是几十分钟以后，那时代理早已收到失败并改用别的办法了。
 
-会改页面的注入，`ms` 一律传 `timeLeft(signal)`：填表、传文件、传图、执行页面工具、页面内模拟的点击 / 滚动 / 输入。否则准备阶段用掉的时间没算进来：调用已经报 `call_timeout`，排队的脚本还没到自己的 `until`，页面醒来照样会填表。截止时刻跟着调用走，不能按标签记：超时的调用内部可能很久才真正结束，按标签记会连累同一标签之后的调用。
+会改页面的注入，`ms` 一律传 `timeLeft(signal)`：填表、传文件、传图、拖放 GIF、执行页面工具、页面内模拟的点击 / 滚动 / 输入。否则准备阶段用掉的时间没算进来：调用已经报 `call_timeout`，排队的脚本还没到自己的 `until`，页面醒来照样会填表。截止时刻跟着调用走，不能按标签记：超时的调用内部可能很久才真正结束，按标签记会连累同一标签之后的调用。
 
 唤醒函数由 `background-tab.js` 在导入时登记，本模块不反过来依赖调试器和会话。没登记时等同 `finish()`。
 
@@ -36,4 +36,4 @@
 
 ## 4. 测试
 
-`test/unit/inject.test.ts`；迟到的脚本不改页面另见 `test/unit/frames.test.ts`；整次调用的截止时刻见 `test/unit/call-deadline.test.ts`。
+`test/unit/inject.test.ts`；迟到的脚本不改页面另见 `test/unit/frames.test.ts`；整次调用的截止时刻见 `test/unit/call-deadline.test.ts` 和 `test/unit/late-injection.test.ts`。
