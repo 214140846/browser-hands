@@ -29,7 +29,7 @@
 | `./sessions.js` | `resolveTabId` | 解析本次操作的目标 `tabId` |
 | `./page-tools.js` | `filterValue` | 对 `webmcp_call` 的返回值脱敏与截断 |
 | `./debugger.js` | `isAttached`, `withDebugger`, `send`, `onDebuggerEvent` | L2 CDP `WebMCP` 域探测与调用 |
-| `./errors.js` | `INJECT_TIMEOUT_MS`, `pageLoadingError`, `withTimeout` | 限制 `chrome.scripting.executeScript` 等待时间 |
+| `./inject.js` | `inject` | 注入脚本，见 `specs/inject.md`。上限：查找工具每次 8 秒，`peekTools` 每次 2 秒，执行页面工具 40 秒 |
 
 用到的 Chrome 接口：`chrome.tabs.get`、`chrome.scripting.executeScript`、`chrome.debugger.onDetach`、`chrome.tabs.onRemoved`。
 
@@ -62,7 +62,7 @@
 调用 `navigator.modelContextTesting.executeTool(name, args)` 时：先传普通对象 `args ?? {}`；若同步或异步抛出 `TypeError` / 参数类型不匹配错误（旧版 Chrome 要求 JSON 字符串），自动以 `JSON.stringify(args ?? {})` 重试一次。
 
 ### L2 调试器挂载约束（防弹窗）
-- `peekTools(tabId)`（供 `navigate` / `read_page` 静默提示）：**仅当 L1+L3 为空且 `isAttached(tabId)` 已为 `true` 时**才读取/启用 CDP；**绝不主动 `attach`**。
+- `peekTools(tabId)`（供 `navigate` / `read_page` 静默提示）：**仅当 L1+L3 为空且 `isAttached(tabId)` 已为 `true` 时**才读取/启用 CDP；**绝不主动 `attach`**，所以也不唤醒冻结的标签（`mayWake: false`）。
 - `webmcpList` / `webmcpCall`（显式调用）：仅当 L1+L3 未找到工具时，才通过 `withDebugger` 尝试 `WebMCP.enable`；若当前浏览器不支持 CDP `WebMCP` 域，静默降级为空，不抛错。
 
 ### L3 声明式 `<form[toolname]>` 规则
@@ -84,6 +84,7 @@
 
 - `webmcpList` / `webmcpCall` 在有 `g`（Guard）时，执行前先调用 `await g.check(...)`；换站错误原样透传。
 - `webmcpCall` 找到工具之后、执行之前检查 `signal`：已中止（Stop、弹窗）则抛 `stopped`，不执行页面工具，也不包装成 `webmcp_execution_failed`。
+- 执行页面工具的脚本迟到（扩展已放弃等待）时不执行：冻结的标签解冻后，排队的脚本会全部跑一遍。
 - `webmcpCall` 返回值必须经过 `filterValue()` 脱敏后再序列化为文本，输出超过 `51200` 字符时截断并附截断提示。
 - `peekTools(tabId)` 在受保护页面、脚本注入失败或任何异常下均静默返回 `[]`，永不 reject。
 - `formatHint(tools)`：数组为空返回 `''`；非空返回单行英文提示，以 `[WebMCP]` 开头，列出工具名（超过 8 个时截断并注明余数）并引导优先使用 `webmcp_list` / `webmcp_call`。

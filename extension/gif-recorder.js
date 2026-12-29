@@ -3,6 +3,8 @@
 import { screenshot, getContext, setContext, toViewport } from './screenshot.js'
 import { withBackground, wakeHidden } from './background-tab.js'
 import { sessionClosedHooks } from './sessions.js'
+import { inject } from './inject.js'
+import { api } from './limits.js'
 
 // ---------- 常量 ----------
 const FRAME_CAP = 50
@@ -84,13 +86,13 @@ function buildAction(tool, tabId, p) {
 }
 
 // 在后台包裹里截一张「动作后」的图，并恢复代理原有的坐标上下文
-async function captureAfter(tabId) {
+async function captureAfter(tabId, sessionId) {
   const before = getContext(tabId)
   try {
     return await withBackground(tabId, async () => {
       await wakeHidden(tabId)
       await pause(SETTLE_MS)
-      const shot = await screenshot(tabId, 1)
+      const shot = await screenshot(tabId, 1, undefined, sessionId)
       const ctx = getContext(tabId)
       return {
         base64: shot.base64,
@@ -100,7 +102,7 @@ async function captureAfter(tabId) {
       }
     })
   } finally {
-    if (before) setContext(tabId, before)
+    if (before) setContext(tabId, before, sessionId)
   }
 }
 
@@ -145,7 +147,7 @@ export async function recordAction(s, tabId, tool, p, result) {
         })
       }
     }
-    const shot = await captureAfter(tabId)
+    const shot = await captureAfter(tabId, s.id)
     pushFrame(reel, { ...shot, action })
   } catch {
     // 录制失败不影响动作本身
@@ -221,26 +223,27 @@ const verdictOf = (state) =>
 
 // 发起下载并守着它：事件、发起后的一次探查、限时三方谁先给出判定就以谁为准
 async function downloadTo(blobUrl, filename) {
-  const id = await chrome.downloads.download({ url: blobUrl, filename, saveAs: false })
+  const id = await api.downloads.download({ url: blobUrl, filename, saveAs: false })
   let onDelta, timer
   const watched = new Promise((settle) => {
     const offer = (v) => v !== undefined && settle(v)
     onDelta = (delta) => delta?.id === id && offer(verdictOf(delta.state?.current))
     chrome.downloads.onChanged.addListener(onDelta)
     timer = setTimeout(() => settle(new Error('download still pending after 30s')), DOWNLOAD_LIMIT_MS)
-    chrome.downloads.search({ id }).then((hits) => offer(verdictOf(hits?.[0]?.state)), () => {})
+    api.downloads.search({ id }).then((hits) => offer(verdictOf(hits?.[0]?.state)), () => {})
   })
   const verdict = await watched.finally(() => {
     clearTimeout(timer)
     chrome.downloads.onChanged.removeListener(onDelta)
   })
   if (verdict !== true) throw verdict
-  const hits = await chrome.downloads.search({ id }).catch(() => [])
+  const hits = await api.downloads.search({ id }).catch(() => [])
   return hits?.[0]?.filename || filename
 }
 
 // 注入页面执行：base64 → File，在视口坐标处元素上依次派发拖放三事件
-function dropIntoPage(b64, name, x, y) {
+function dropIntoPage(b64, name, x, y, until) {
+  if (Date.now() > until) return null // 迟到：扩展已放弃等待
   const raw = atob(b64)
   const bytes = new Uint8Array(raw.length)
   for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
@@ -256,7 +259,7 @@ function dropIntoPage(b64, name, x, y) {
 }
 
 async function dropTo(tabId, gifResult, filename, [x, y]) {
-  const results = await chrome.scripting.executeScript({ target: { tabId }, func: dropIntoPage, args: [gifResult.base64, filename, x, y] })
+  const results = await inject({ target: { tabId }, func: dropIntoPage, args: (until) => [gifResult.base64, filename, x, y, until] })
   if (!results?.[0]?.result) throw new Error('page did not accept the dropped GIF')
 }
 
@@ -271,7 +274,7 @@ async function exportGif(p, name, tabId) {
   const frames = reel.frames.map(wireFrame)
   const options = exportOptions(p.options)
 
-  await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Compose recorded frames into an animated GIF' })
+  await api.offscreen.createDocument({ url: 'offscreen.html', reasons: ['BLOBS'], justification: 'Compose recorded frames into an animated GIF' })
   let summary
   try {
     const gifResult = await askCompose(frames, options)
@@ -282,7 +285,7 @@ async function exportGif(p, name, tabId) {
       release(gifResult.blobUrl)
     }
   } finally {
-    await chrome.offscreen.closeDocument().catch(() => {})
+    await api.offscreen.closeDocument().catch(() => {})
   }
   dropReel(name)
   return summary

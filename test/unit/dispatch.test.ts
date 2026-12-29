@@ -40,8 +40,8 @@ afterEach(async () => {
 
 // ---------- 导出面与导入副作用 ----------
 describe('导出面', () => {
-  test('恰好 3 个导出，协议版本为 1', () => {
-    expect(Object.keys(mod).sort()).toEqual(['PROTOCOL_VERSION', 'handle', 'profileEmail'])
+  test('恰好 4 个导出，协议版本为 1', () => {
+    expect(Object.keys(mod).sort()).toEqual(['PROTOCOL_VERSION', 'dropConnection', 'handle', 'profileEmail'])
     expect(PROTOCOL_VERSION).toBe(1)
   })
   test('导入时只挂两个监听，不碰存储、不开窗口', () => {
@@ -1364,5 +1364,107 @@ describe('webmcp_list / webmcp_call 与页面自动提示', () => {
     const r2 = await H('navigate', { url: 'https://example.test' })
     expect(r2.output).toBe('went')
     expect(r2.webmcpHint).toBeUndefined()
+  })
+})
+
+// ---------- 限时：每次调用都有结果，超时之后不补做 ----------
+describe('整次调用的时限', () => {
+  const soon = (ms = 60) => Date.now() + ms // server 给的截止时刻；用它把时限压短，不必真等 45 秒
+  const { dropConnection } = mod as any
+
+  test('某一步永不返回：到时报 call_timeout，说清做完了哪几步、卡在哪一步、没有发出输入', async () => {
+    f.over.beginClickInterception = () => new Promise(() => {})
+    const e = await caught(handle('computer', { action: 'left_click', ref: 'ref_1' }, SID, soon()))
+    expect(e.code).toBe('call_timeout')
+    expect(e.message).toMatch(/^computer left_click did not finish within \d+ ms and was stopped\./)
+    expect(e.message).toContain('Finished: prepare the tab group, check the tab, check the page, find the target, move the cursor.')
+    expect(e.message).toContain('Stuck at: prepare the page for the click.')
+    expect(e.message).toContain('No input was sent, and none will be sent later.')
+  })
+  test.each([
+    ['locateRef', { action: 'left_click', ref: 'ref_1' }, 'input.click'],
+    ['pointIndicator', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['beginClickInterception', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['pointIndicator', { action: 'left_click_drag', start_coordinate: [1, 2], coordinate: [3, 4] }, 'input.drag'],
+    ['pointIndicator', { action: 'scroll', coordinate: [1, 2] }, 'input.wheel'],
+    ['withBackground', { action: 'type', text: 'abc' }, 'input.type'],
+    ['withBackground', { action: 'key', text: 'Enter' }, 'input.key'],
+    ['startGuard', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['beginCall', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['withViewport', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+  ] as const)('%s 卡住导致超时，之后它又恢复：%o 不会补做', async (label, params, input) => {
+    const gate = deferred()
+    // withBackground / withViewport 要接着执行里面的动作，其余替身返回各自的正常值
+    const after: Record<string, any> = {
+      locateRef: () => [40, 50],
+      beginClickInterception: () => ({ armedOn: 100 }),
+      startGuard: () => ({ tabId: 100, check: async () => {} }),
+      beginCall: () => ({ name: 'n', groupId: 31, mainTabId: 100, windowId: 8 }),
+      withBackground: (_t: number, fn: any) => fn(),
+      withViewport: (_t: number, fn: any) => fn(),
+    }
+    f.over[label] = async (...a: any[]) => (await gate.promise, after[label]?.(...a))
+    let pressed = 0
+    if (input === 'input.click') f.over[input] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    else f.over[input] = async () => void pressed++
+    expect((await caught(handle('computer', params, SID, soon()))).code).toBe('call_timeout')
+    gate.resolve(undefined)
+    await Bun.sleep(20)
+    expect(pressed).toBe(0)
+  })
+  test('输入已经发出之后才卡住：提醒先读页面再决定要不要重复', async () => {
+    f.over.finishClickInterception = () => new Promise(() => {})
+    const e = await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, soon()))
+    expect(e.message).toContain('Stuck at: look for new tabs.')
+    expect(e.message).toContain('The input was already sent. Read the page before you repeat it.')
+  })
+  test('一次卡住之后，同一会话的下一次调用照常', async () => {
+    f.over['input.click'] = () => new Promise(() => {})
+    await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, soon()))
+    delete f.over['input.click']
+    expect((await H('computer', { action: 'left_click', coordinate: [1, 2] })).output).toContain('click @ 1,2')
+  })
+  test('超过 server 的截止时刻才收到（扩展睡过去了）：直接拒绝，一个动作都不做', async () => {
+    const e = await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, Date.now() - 1))
+    expect(e.code).toBe('call_expired')
+    expect(e.message).toContain('Nothing was run')
+    expect(f.log).toEqual([])
+  })
+  test('收尾用的方法不受截止时刻影响', async () => {
+    for (const m of ['session_closed', 'batch_end', 'jev_task_release']) await handle(m, {}, SID, Date.now() - 1)
+    expect(f.named('closeSession')).toHaveLength(1)
+    expect(f.named('endBatch')).toHaveLength(1)
+  })
+  test('里层先超时：错误码不变，补上走到了哪一步', async () => {
+    f.over.locateRef = async () => { throw Object.assign(new Error('no answer.'), { code: 'browser_timeout' }) }
+    const e = await caught(H('computer', { action: 'left_click', ref: 'ref_1' }))
+    expect(e.code).toBe('browser_timeout')
+    expect(e.message).toContain('Stuck at: find the target. No input was sent')
+  })
+  test('WebMCP 提示不回话：navigate 的结果照样返回', async () => {
+    f.over.peekTools = () => new Promise(() => {})
+    const t = Date.now()
+    expect((await H('navigate', { url: 'https://example.test' })).output).toBe('went')
+    expect(Date.now() - t).toBeLessThan(4000)
+  }, 6000)
+  test('连接断开：进行中的动作全部中止，任务守卫放掉，之后同一会话还能用', async () => {
+    const gate = deferred()
+    f.over.locateRef = async () => (await gate.promise, [1, 2])
+    let pressed = 0
+    f.over['input.click'] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    const click = H('computer', { action: 'left_click', ref: 'ref_1' })
+    const guard = H('jev_task_guard', { taskId: 'T' })
+    await tick()
+    dropConnection()
+    gate.resolve(undefined)
+    await caught(click)
+    expect(pressed).toBe(0)
+    expect(await guard).toEqual({ released: true })
+    delete f.over.locateRef
+    expect((await H('computer', { action: 'left_click', coordinate: [1, 2] })).output).toContain('click @ 1,2')
+  })
+  test('scanAll 只拿到主框架：说明哪些没列出来', async () => {
+    f.state.frames = [{ frameId: 0, partial: true, result: { pageContent: 'root', viewport: {} } }]
+    expect((await H('read_page', {})).pageContent).toContain('iframes not listed')
   })
 })

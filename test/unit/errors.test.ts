@@ -42,8 +42,8 @@ describe('导出面', () => {
   test('恰好五个导出', () => {
     expect(Object.keys(mod).sort()).toEqual(['INJECT_TIMEOUT_MS', 'errorCode', 'pageLoadingError', 'toError', 'withTimeout'])
   })
-  test('INJECT_TIMEOUT_MS 为 45 秒', () => {
-    expect(INJECT_TIMEOUT_MS).toBe(45000)
+  test('INJECT_TIMEOUT_MS 为 30 秒', () => {
+    expect(INJECT_TIMEOUT_MS).toBe(30000)
   })
 })
 

@@ -99,6 +99,7 @@ export function makeFakes() {
     ...quiet('', ['wakeHidden', 'abortClickInterception']),
     ...group('', {
       withBackground: async (_tabId: number, fn: Fn) => fn(),
+      withAwake: async (_tabId: number, fn: Fn) => fn(),
       beginClickInterception: async (tabId: number) => ({ armedOn: tabId }),
       finishClickInterception: async () => state.newTabs,
       newTabNote: (ids: number[]) => (ids.length ? ` ~NOTE[${ids.join('/')}]~` : ''),
@@ -184,6 +185,9 @@ export function makeFakes() {
   }
 
   const indicatorModule = group('', {
+    abortCalls: (sid?: string) => {
+      for (const c of state.calls) if (sid === undefined || c.sessionId === sid) c.controller.abort()
+    },
     pointIndicator: nothing,
     withIndicatorHidden: async (_tabId: number, fn: Fn, _point?: number[]) => fn(),
     trackCall: (sessionId: string, tabId: number | undefined) => {

@@ -3,13 +3,14 @@ import { send } from './debugger.js'
 import { KEYS, MAC_COMMANDS } from './keys.js'
 import { checkAbort } from './abort.js'
 import { withTimeout } from './errors.js'
+import { api, limited } from './limits.js'
 import { domClick, domHover, domWheel, domText, domKey } from './dom-input.js'
 
 // ---------- 设置项：点击方式 ----------
 let useDom = false
 const modeReady = (async () => {
   try {
-    const got = await chrome.storage.local.get('clickMode')
+    const got = await limited('chrome.storage.local.get', () => chrome.storage.local.get('clickMode'))
     useDom = got?.clickMode === 'dom'
   } catch {
     useDom = false
@@ -35,7 +36,7 @@ async function route(viaCdp, viaDom) {
 // ---------- 平台 ----------
 let macPromise = null
 export function isMac() {
-  macPromise ??= chrome.runtime.getPlatformInfo().then((p) => p?.os === 'mac')
+  macPromise ??= api.runtime.getPlatformInfo().then((p) => p?.os === 'mac', () => ((macPromise = null), false))
   return macPromise
 }
 

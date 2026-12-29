@@ -3,6 +3,7 @@
 import { scanAll } from './frames.js'
 import { redactTitle, redactUrl } from './redact.js'
 import { checkAbort } from './abort.js'
+import { api } from './limits.js'
 
 const LOAD_WAIT_MS = 8000
 
@@ -21,7 +22,7 @@ function settled(tabId, signal) {
     const timer = setTimeout(finish, LOAD_WAIT_MS)
     chrome.tabs.onUpdated.addListener(onUpdated)
     signal?.addEventListener('abort', finish, { once: true })
-    chrome.tabs.get(tabId).then((t) => t.status !== 'loading' && finish(), finish) // 先注册监听再查，不漏事件
+    api.tabs.get(tabId).then((t) => t.status !== 'loading' && finish(), finish) // 先注册监听再查，不漏事件
   })
 }
 

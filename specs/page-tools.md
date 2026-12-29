@@ -7,11 +7,11 @@
 | 导出 | 参数 | 返回 |
 |---|---|---|
 | `filterValue` | `v: unknown` | 脱敏后的值（JSON 可表示的值） |
-| `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: string }>` |
+| `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: string }>` |
 | `resizeWindow` | `p: { width?: unknown, height?: unknown, reset?: unknown, tabId?: unknown }, signal?: AbortSignal` | `Promise<{ tabId: number, output: string }>` |
 | `uploadStash` | `p: { key?: unknown, data?: unknown }` | `Promise<{}>`（空对象） |
-| `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
-| `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
+| `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: unknown }>` |
+| `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: unknown }>` |
 
 - 只有这 6 个导出。除 `filterValue` 外全部异步（返回 Promise，失败为 reject）。工具类返回对象恰好 `tabId`、`output` 两个键。
 - `Session = { name?: string, mainTabId?: number, ... }`（会话对象，本模块只读 `name`，并把它原样交给 `resolveTabId`）。
@@ -37,7 +37,9 @@
 | `./viewport.js` | `emulateViewport` / `clearViewport` | 见 `specs/viewport.md` | 开启并返回实测值 / 关闭 |
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定操作哪个标签（调用方给了 `tabId` 就用它，否则用会话主标签） |
 
-用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传。
+用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传；都经 `limits.js` 的 `api` 调用，5 秒没回应报 `browser_timeout`。
+
+`signal`：执行脚本、往页面放文件之前检查，已中止（整次调用已超时、用户点了 Stop）就抛 `stopped`，不再执行。
 
 ### 与页面脚本的约定（page-scan 提供的页内函数）
 

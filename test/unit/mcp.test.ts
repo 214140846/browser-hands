@@ -817,6 +817,32 @@ describe('browser_batch', () => {
     expect(failBlock).toContain('deal with the dialog first')
     expect(failBlock).not.toContain('continue from the failed one')
   })
+  test.each(['no_reply: x', 'browser_gone: x', 'call_timeout: x', 'browser_timeout: x', 'cdp_timeout: x', 'page_loading: x'])('超时类错误 %s：动作可能已生效，叫代理先读页面，不叫它从这一项重来', async (err) => {
+    S.replies.set('computer', new Error(err))
+    const r = await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 })] })
+    const failBlock = texts(r).find((x) => x.includes(err))!
+    expect(failBlock).toContain('read the page to see whether the failed action took effect')
+    expect(failBlock).not.toContain('continue from the failed one')
+  })
+  test('批处理途中连接断开：已完成的结果照样带回，不再等收尾', async () => {
+    S.replies.set('computer', new Error('browser_gone: connection to the browser was lost'))
+    S.replies.set('batch_end', () => new Promise(() => {})) // 断开的连接上什么都等不到
+    const r = await Promise.race([
+      call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 })] }),
+      Bun.sleep(1500).then(() => 'hang' as const),
+    ])
+    expect(r).not.toBe('hang')
+    expect(text(r as R)).toContain('out-navigate')
+    expect(text(r as R)).toContain('browser_gone')
+  })
+  test('动作做完了只是列不出标签：仍算成功，说明标签列表没拿到', async () => {
+    S.replies.set('tabs_context_mcp', new Error('no_reply: list'))
+    for (const r of [await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 })] }), await call('navigate', { url: 'a', tabId: 1 })]) {
+      expect(r.isError).toBeFalsy()
+      expect(text(r)).toContain('out-navigate')
+      expect(text(r)).toContain('[Tab context] not available')
+    }
+  })
   test('最后一项出错：未执行数为 0', async () => {
     S.replies.set('navigate', new Error('page_loading: busy'))
     const r = await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 })] })

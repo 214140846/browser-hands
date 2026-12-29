@@ -3,6 +3,8 @@
 import { send, withDebugger } from './debugger.js'
 import { browserKind } from './browser.js'
 import { joinGroup, tracksTabIds } from './sessions.js'
+import { api, limited } from './limits.js'
+import { setWaker } from './inject.js'
 
 // ---------- 小工具 ----------
 
@@ -15,12 +17,14 @@ const soft = async (fn) => {
   }
 }
 
+const SMALL_MS = 5000 // 焦点模拟、唤醒截图这类辅助命令的上限：它们失败不影响动作，不值得等满调试命令的默认时限
+
 // 标签是否在后台：true / false；读不到标签返回 undefined
 const probeBackground = async (tabId) => {
-  const tab = await soft(() => chrome.tabs.get(tabId))
+  const tab = await soft(() => api.tabs.get(tabId))
   if (!tab) return undefined
   if (!tab.active) return true
-  const win = await soft(() => chrome.windows.get(tab.windowId))
+  const win = await soft(() => api.windows.get(tab.windowId))
   if (!win) return true
   return !(win.focused && win.state !== 'minimized')
 }
@@ -43,22 +47,22 @@ globalThis.__jevBg = {
 }
 
 const openRound = async (tabId, round) => {
-  const tab = await soft(() => chrome.tabs.get(tabId))
+  const tab = await soft(() => api.tabs.get(tabId))
   if (tab && !tab.audible && !tab.mutedInfo?.muted) {
     round.weMuted = true // 先记账：即便静音命令报错，收尾时也会核对并撤销
-    await soft(() => chrome.tabs.update(tabId, { muted: true }))
+    await soft(() => api.tabs.update(tabId, { muted: true }))
   }
-  await soft(() => send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }))
+  await soft(() => send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: true }, SMALL_MS))
 }
 
 const closeRound = async (tabId, round) => {
-  const turnOff = soft(() => send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: false }))
+  const turnOff = soft(() => send(tabId, 'Emulation.setFocusEmulationEnabled', { enabled: false }, SMALL_MS))
   const unmute = round.weMuted
     ? soft(async () => {
-        const tab = await chrome.tabs.get(tabId)
+        const tab = await api.tabs.get(tabId)
         const mi = tab.mutedInfo
         if (mi?.muted && mi.reason === 'extension' && mi.extensionId === chrome.runtime.id) {
-          await chrome.tabs.update(tabId, { muted: false })
+          await api.tabs.update(tabId, { muted: false })
         }
       })
     : undefined
@@ -113,6 +117,19 @@ export function withBackground(tabId, fn) {
   return withDebugger(tabId, () => withFocusEmulation(tabId, fn))
 }
 
+/**
+ * 让页面醒着执行 fn。浏览器冻结了标签时，页面不会回应任何脚本和输入：焦点模拟会让页面变为可见，随之解冻，直到 fn 结束。
+ * 标签已被浏览器卸载（省内存）时没有页面可用，直接报错。
+ */
+export async function withAwake(tabId, fn) {
+  const tab = await soft(() => api.tabs.get(tabId))
+  if (tab?.discarded) throw Object.assign(new Error(`Nothing was run: the browser unloaded tab ${tabId} to save memory, so there is no page in it.`), { code: 'tab_discarded' })
+  return tab?.frozen ? withBackground(tabId, fn) : fn()
+}
+
+// 注入的脚本迟迟没回、标签又在后台：多半被冻结了（withAwake 之后才冻结的，或浏览器不报告 frozen）
+setWaker(async (tabId, finish) => ((await probeBackground(tabId)) === true ? withBackground(tabId, finish) : finish()))
+
 export async function wakeHidden(tabId) {
   try {
     if ((await probeBackground(tabId)) !== true) return
@@ -121,7 +138,7 @@ export async function wakeHidden(tabId) {
       quality: 1,
       fromSurface: true,
       clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 },
-    })
+    }, SMALL_MS)
   } catch {
     // 只为促使渲染，失败无所谓
   }
@@ -129,8 +146,9 @@ export async function wakeHidden(tabId) {
 
 // ---------- 点击拦截：页内函数（必须自包含，会被序列化注入） ----------
 
-// 武装：挂一次监听（页面全局上只挂一份），清空记录并重新计时
-const armGuard = () => {
+// 武装：挂一次监听（页面全局上只挂一份），清空记录并重新计时。迟到（扩展已放弃等待）就不武装，免得拦住用户自己的点击
+const armGuard = (until) => {
+  if (Date.now() > until) return
   const KEY = '__jevBgClickGuard'
   let st = window[KEY]
   if (!st) {
@@ -201,15 +219,15 @@ const drainGuard = () => {
 }
 
 const inject = (tabId, func) =>
-  chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func })
+  limited('chrome.scripting.executeScript', () => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, func, args: [Date.now() + SMALL_MS] }), SMALL_MS)
 
 // ---------- 点击拦截：扩展侧 ----------
 
 export async function beginClickInterception(tabId) {
   try {
-    const tab = await chrome.tabs.get(tabId)
+    const tab = await api.tabs.get(tabId)
     if (tab.windowId === undefined || tab.windowId === null) return null
-    const win = await chrome.windows.get(tab.windowId)
+    const win = await api.windows.get(tab.windowId)
     // Chrome 只有最小化窗口会丢掉这类点击开出的新标签；Arc 在后台标签里点 target=_blank 链接什么都不开（2026-11 实测），所以一律拦截代开
     if (win.state !== 'minimized' && (await browserKind()) !== 'arc') return null
     await inject(tabId, armGuard)
@@ -250,9 +268,9 @@ export async function finishClickInterception(token, session) {
     const ids = []
     for (const [i, url] of urls.entries()) {
       let tab = await soft(() =>
-        chrome.tabs.create({ url, active: false, windowId: token.windowId, openerTabId: token.tabId, index: token.index + 1 + i }),
+        api.tabs.create({ url, active: false, windowId: token.windowId, openerTabId: token.tabId, index: token.index + 1 + i }),
       )
-      if (!tab) tab = await soft(() => chrome.tabs.create({ url, active: false }))
+      if (!tab) tab = await soft(() => api.tabs.create({ url, active: false }))
       if (!tab || typeof tab.id !== 'number' || tab.windowId !== token.windowId) continue
       if (session && tracksTabIds(session)) {
         // 清单模式（Arc）：没有组，直接记进本会话
@@ -261,7 +279,7 @@ export async function finishClickInterception(token, session) {
         const ok =
           session && session.groupId === token.groupId
             ? await soft(async () => (await joinGroup(session, tab.id), true))
-            : await soft(async () => (await chrome.tabs.group({ tabIds: [tab.id], groupId: token.groupId }), true))
+            : await soft(async () => (await api.tabs.group({ tabIds: [tab.id], groupId: token.groupId }), true))
         if (!ok) continue
       }
       ids.push(tab.id)

@@ -1,6 +1,6 @@
 # sessions 模块规格
 
-负责：会话 ↔ 标签的归属。每个 MCP 会话有一个主标签和一组「本会话的标签」；工具只能操作本会话的标签。所有建组 / 入组 / 关组动作排进一个串行队列。会话结束时关掉它的组，启动时清理遗留的孤儿组。
+负责：会话 ↔ 标签的归属。每个 MCP 会话有一个主标签和一组「本会话的标签」；工具只能操作本会话的标签。每个会话的建组 / 入组 / 改名排进它自己的串行队列；关标签另有一条全局队列。会话结束时关掉它的组，启动时清理遗留的孤儿组。
 
 ## 1. 两种模式
 
@@ -9,9 +9,22 @@
 | 组模式 | 浏览器有 `chrome.tabGroups`，且 `browserKind()` 不是 `'arc'` | 会话一个标签组，组里的标签都算 |
 | 清单模式 | 没有 `chrome.tabGroups`，或 `browserKind()` 为 `'arc'` | 会话自己记 `tabIds`，只有清单里还开着的标签算；**不调用任何 `chrome.tabGroups` / `chrome.tabs.group`** |
 
-Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式会让整个串行队列卡死。
+Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.group()` 永不返回，组模式每次都要白等到超时。
 
 一个会话一旦进入清单模式（有了 `tabIds`）就一直是清单模式。
+
+组模式下 `chrome.tabs.group()` 5 秒没回：标签本身是好的，不让调用失败，这个会话改走清单模式（带上它已有的标签），并撤销旧组的登记，免得孤儿清理把它关掉。
+
+### 浏览器不回话时
+
+| 规则 | 原因 |
+|---|---|
+| 队列按会话分开 | 只有一条全局队列时，一个会话的分组调用卡住，所有会话都跟着卡住 |
+| 关标签走全局队列 | 两个会话同时关同一个窗口里的标签时，都会以为对方的标签还在，结果把窗口关没了 |
+| 每次浏览器接口都有上限（`limits.js` 的 `api`） | 见 `specs/limits.md` |
+| 不碰 0×0 的空壳窗口：不在里面开标签，查组只问标签所在的那个窗口，不用 `tabGroups.get` 和不带窗口的 `tabGroups.query` | Dia 的窗口正显示别的 space 时，扩展会看到这种窗口。对它建组、查组不返回；要翻遍所有窗口的接口也跟着不返回 |
+| 改组名最多等 1 秒；上一次还没返回时，30 秒内不再试 | 组名只是给人看的，不能拖慢每次调用 |
+| 从存储读会话失败时，下次调用再读 | 不能一次失败就永远坏掉 |
 
 ## 2. 冻结的导出签名
 
@@ -76,8 +89,8 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 
 | 导出 | 时机 | 行为 |
 |---|---|---|
-| `closeSession(id)` | MCP 断开（host 发 `session_closed`） | 先用会话当前的标签 id 跑 `sessionClosedHooks`（此时标签还在），再在串行队列里删掉会话、关掉它的全部标签（组模式：组里的标签；清单模式：`tabIds` 里还开着的），撤销登记（第 7 节），存盘。会话不存在时返回 `{}`，什么都不做 |
-| `closeGroup(id)` | agent 调 `tabs_close_group` | 在串行队列里关掉会话的全部标签，撤销登记，按第 5 节置为空会话（会话保留），存盘；返回 `{ closedTabIds }`。会话不存在时返回 `{ closedTabIds: [] }`。不跑 `sessionClosedHooks` |
+| `closeSession(id)` | MCP 断开（host 发 `session_closed`） | 先用会话当前的标签 id 跑 `sessionClosedHooks`（此时标签还在），再在队列里删掉会话、关掉它的全部标签（组模式：组里的标签；清单模式：`tabIds` 里还开着的），撤销登记（第 7 节），存盘。会话不存在时返回 `{}`，什么都不做 |
+| `closeGroup(id)` | agent 调 `tabs_close_group` | 在队列里关掉会话的全部标签，撤销登记，按第 5 节置为空会话（会话保留），存盘；返回 `{ closedTabIds }`。会话不存在时返回 `{ closedTabIds: [] }`。不跑 `sessionClosedHooks` |
 
 关标签时保住窗口：某个窗口里的标签会被全部关掉时，先在该窗口开一个普通新标签页（`chrome.tabs.create({ windowId, active: true })`，不入组），再关。原因：窗口关掉在 Windows / Linux 上可能让整个浏览器退出。单个标签关失败（已被关）忽略。
 
@@ -91,7 +104,7 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 | 撤销登记 | `closeSession` / `closeGroup` 时删掉该会话当前的键；另一个存活会话的标签文字和颜色完全相同时保留 |
 | 判定孤儿 | 组 id 不属于任何存活会话，且标题形如 `⌛ <文字>` 或 `✅ <文字>`，且 `<文字>|<颜色>` 在登记表里。三条都满足才算 |
 | 处理 | 关掉孤儿组里的全部标签（同第 6 节保住窗口的规则）；不跑 `sessionClosedHooks` |
-| 时机 | 模块导入时（service worker 每次启动）跑一次 `sweepOrphans()`，排进串行队列 |
+| 时机 | 模块导入时（service worker 每次启动）跑一次 `sweepOrphans()`，排进关标签的队列。每个组关之前当场再确认它不属于存活会话 |
 | Arc / 没有 `chrome.tabGroups` | 直接返回 0，不调用任何 `chrome.tabGroups` 接口 |
 
 不用标题前缀正则单独判定：别的工具（如 Claude in Chrome）或用户自己的组也可能以 `⌛` / `✅` 开头。登记表只记本扩展自己建过的组，用户的组不会被碰。代价：浏览器重启后 Chrome 恢复组晚于 service worker 启动时，这次扫不到，下次 service worker 启动再清。

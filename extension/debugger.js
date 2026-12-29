@@ -1,6 +1,7 @@
 // 调试器挂载管理：全扩展唯一直接调用 chrome.debugger.* 的地方。
 // 本模块自记账（不向 Chrome 枚举目标），合并并发挂载、短期记住挂载失败、闲置自动断开。
 import { sessionClosedHooks } from './sessions.js'
+import { api, limited } from './limits.js'
 
 const PROTOCOL = '1.3'
 const IDLE_MS = 60000 // 空闲断开
@@ -102,7 +103,7 @@ function purgeForeignFrames(ownId) {
 
 async function purge(tabId) {
   try {
-    const out = await chrome.scripting.executeScript({
+    const out = await api.scripting.executeScript({
       target: { tabId, allFrames: true },
       func: purgeForeignFrames,
       args: [chrome.runtime.id],
@@ -163,7 +164,7 @@ function isProtectedUrl(url) {
 
 async function doAttach(tabId) {
   const c = card(tabId)
-  const tabInfo = await chrome.tabs.get(tabId) // 失败原样抛出，不记
+  const tabInfo = await api.tabs.get(tabId) // 失败原样抛出，不记
   if (isProtectedUrl(tabInfo?.url)) {
     throw codedError('chrome_protected_page', 'This is a browser-internal page and cannot be debugged. Open a regular web page first')
   }
@@ -212,16 +213,13 @@ export async function detach(tabId) {
   const c = card(tabId)
   stopIdle(c)
   c.live = false
-  await new Promise((resolve) => {
-    try {
-      chrome.debugger.detach({ tabId }, () => {
-        void lastErrorText() // 读掉错误，避免 Chrome 报未检查
-        resolve()
-      })
-    } catch {
+  const gone = () => new Promise((resolve) => {
+    chrome.debugger.detach({ tabId }, () => {
+      void lastErrorText() // 读掉错误，避免 Chrome 报未检查
       resolve()
-    }
+    })
   })
+  await limited('chrome.debugger.detach', gone).catch(() => {}) // 断不开也不能拖住会话收尾
 }
 
 /** 没有任务在用、也没被 hold 时立即断开，不等空闲计时 */

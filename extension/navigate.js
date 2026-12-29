@@ -2,6 +2,7 @@
 import { attach, withDebugger, send, onDebuggerEvent } from './debugger.js'
 import { checkAbort } from './abort.js'
 import { redactUrl } from './redact.js'
+import { api } from './limits.js'
 
 const SWITCH_CAP_MS = 2000 // 页面切换兜底上限
 const LOAD_CAP_MS = 30000 // 加载完成上限
@@ -64,9 +65,9 @@ function elsewhereNote(target, landed) {
 }
 
 const fire = (tabId, plan) =>
-  plan.kind === 'back' ? chrome.tabs.goBack(tabId)
-    : plan.kind === 'forward' ? chrome.tabs.goForward(tabId)
-      : chrome.tabs.update(tabId, { url: plan.target })
+  plan.kind === 'back' ? api.tabs.goBack(tabId)
+    : plan.kind === 'forward' ? api.tabs.goForward(tabId)
+      : api.tabs.update(tabId, { url: plan.target })
 
 // 一次调用的完整过程（可能在 withDebugger 内运行）
 async function run(tabId, plan, force, signal) {
@@ -99,6 +100,7 @@ async function run(tabId, plan, force, signal) {
   }
 
   try {
+    checkAbort(signal)
     await fire(tabId, plan)
 
     // 第一段：页面切换等待（超时 / 停止 / 事件任一）
@@ -135,7 +137,7 @@ async function run(tabId, plan, force, signal) {
     checkAbort(signal)
 
     // 结果判定
-    const info = await chrome.tabs.get(tabId)
+    const info = await api.tabs.get(tabId)
     const pending = info?.pendingUrl || ''
     const committed = info?.url || ''
     const landed = pending || committed
@@ -161,9 +163,10 @@ export async function navigate(tabId, params, signal) {
   const plan = planAction(params?.url)
   checkAbort(signal)
   const force = Boolean(params?.force)
-  let attached = true
+  // 被浏览器卸载的标签里没有页面，调试命令只会等到超时；直接让它打开新地址
+  let attached = !(await api.tabs.get(tabId).catch(() => null))?.discarded
   try {
-    await attach(tabId)
+    if (attached) await attach(tabId)
   } catch {
     attached = false
   }

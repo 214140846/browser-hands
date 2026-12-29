@@ -12,13 +12,14 @@
 |---|---|---|
 | `withFocusEmulation` | `tabId: number`，`fn: () => T \| Promise<T>` | `Promise<T>`：`fn` 的结果；`fn` 抛错 / reject 时以**同一个错误对象** reject |
 | `withBackground` | 同上 | 同上 |
+| `withAwake` | 同上 | 同上；标签已被浏览器卸载时 reject `code: 'tab_discarded'` |
 | `wakeHidden` | `tabId: number` | `Promise<void>`，永不 reject |
 | `beginClickInterception` | `tabId: number` | `Promise<凭据 \| null>`，永不 reject |
 | `abortClickInterception` | `凭据 \| null` | `Promise<void>`，永不 reject |
 | `finishClickInterception` | `凭据 \| null`，`session?: { groupId: number } \| null`（会话对象，本模块只读 `groupId`，并原样交给 `joinGroup`） | `Promise<number[]>`：新开且已就位的标签 id，永不 reject |
 | `newTabNote` | `ids: number[]` | `string`，**同步** |
 
-只有这 7 个导出。「凭据」是不透明的非 null 对象，字段自定；调用方只把它原样交回 `abortClickInterception` / `finishClickInterception`，不读字段。
+只有这 8 个导出。「凭据」是不透明的非 null 对象，字段自定；调用方只把它原样交回 `abortClickInterception` / `finishClickInterception`，不读字段。
 
 ## 2. 依赖
 
@@ -137,6 +138,22 @@
 | 后台 | 发 1 次 `send(tabId, 'Page.captureScreenshot', params)`，`params.clip` 为页面左上角 1×1 区域（`x: 0, y: 0, width: 1, height: 1, scale: 1`）；其余参数自定，须是该 CDP 方法接受的合法参数。结果丢弃 |
 
 常量来由：1×1 是截图能取的最小区域，只为触发渲染，不要图像本身。
+
+### `withAwake(tabId, fn)`：让页面醒着
+
+标签在后台待久了（省电、窗口被挡住、Dia 切到别的 space），浏览器会冻结整个页面：脚本和鼠标键盘输入都不会得到回应，也不报错，直到用户切回这个标签才一起执行。
+
+| `chrome.tabs.get` 的结果 | 行为 |
+|---|---|
+| `frozen: true` | 在 `withBackground(tabId, fn)` 里执行：焦点模拟让页面变为可见，随之解冻，直到 `fn` 结束 |
+| `discarded: true` | 不执行 `fn`，立即 reject `tab_discarded`：标签里已经没有页面，等下去只会超时 |
+| 其他，或读不到标签 | 直接执行 `fn`，不碰调试器 |
+
+本模块导入时还向 `inject.js` 登记唤醒函数：注入 1.5 秒没回、且标签在后台时，在 `withBackground` 里等它回来。覆盖「检查之后才冻结」和「浏览器不报告 `frozen`」两种情形。
+
+### 时限
+
+焦点模拟、唤醒截图这类辅助命令最多等 5 秒，点击拦截的每次注入也最多 5 秒；`chrome.*` 接口都走 `limits.js` 的 `api`。它们失败不影响动作本身。武装拦截的脚本迟到时不武装，免得过了很久才拦住用户自己的点击。
 
 ## 6. 点击拦截
 

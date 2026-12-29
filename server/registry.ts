@@ -44,7 +44,7 @@ export const browserName = (i: { profileId: string; profileName?: string; email?
 export async function refreshInfo() {
   await Promise.all(
     online().map((b) =>
-      b.conn.call('hello').then(
+      b.conn.call('hello', {}, undefined, 5000).then(
         (info) => void (b.info = info),
         () => {},
       ),
@@ -79,7 +79,7 @@ export async function switchBrowser(timeoutMs: number): Promise<Browser | null> 
   let timer: ReturnType<typeof setTimeout>
   const timeout = new Promise<null>((res) => (timer = setTimeout(() => res(null), timeoutMs)))
   const clicks = list.map((b) =>
-    b.conn.call('connect_request', { requestId }).then(
+    b.conn.call('connect_request', { requestId }, undefined, timeoutMs).then(
       (r) => (r?.connected ? { b, name: r.profileName as string } : new Promise<never>(() => {})), // 取消/关窗：不算赢
       () => new Promise<never>(() => {}),
     ),

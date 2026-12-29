@@ -27,9 +27,9 @@
 
 | 模块 | 导出 | 签名 | 本模块依赖它的行为 |
 |---|---|---|---|
-| `./screenshot.js` | `screenshot` | `(tabId: number, scale?: number) => Promise<{ base64: string, format: 'jpeg', width: number, height: number, frameWidth: number, frameHeight: number }>` | 截可视区；成功时会把该标签的坐标上下文设为这张图的 |
+| `./screenshot.js` | `screenshot` | `(tabId: number, scale?: number, guard?: undefined, sessionId?: string) => Promise<{ base64: string, format: 'jpeg', width: number, height: number, frameWidth: number, frameHeight: number }>` | 截可视区；成功时会把该标签的坐标上下文设为这张图的 |
 | `./screenshot.js` | `getContext` | `(tabId: number) => { viewportWidth, viewportHeight, screenshotWidth, screenshotHeight } \| undefined` | 读该标签当前坐标上下文（视口 CSS 像素 / 截图帧像素） |
-| `./screenshot.js` | `setContext` | `(tabId: number, ctx) => void` | 恢复录制截图之前的坐标上下文 |
+| `./screenshot.js` | `setContext` | `(tabId: number, ctx, sessionId?: string) => void` | 恢复录制截图之前的坐标上下文 |
 | `./screenshot.js` | `toViewport` | `(tabId: number, point: [number, number], label: string) => [number, number]` | 把代理给的截图帧坐标换成视口 CSS 坐标；越界 / 非法时同步抛 `code: 'coordinate_out_of_bounds'` 的 Error。`label` 只进它的报错文案，取值自定 |
 | `./background-tab.js` | `withBackground` | `<T>(tabId: number, fn: () => Promise<T>) => Promise<T>` | 在「占住调试器 + 让标签以为自己在前台」的状态下执行 `fn`，透传其结果 / 错误；后台标签不这样包着截图会截到旧画面 |
 | `./background-tab.js` | `wakeHidden` | `(tabId: number) => Promise<void>` | 让被遮住 / 最小化窗口里的标签重新出一帧画面；对前台标签无副作用 |
@@ -43,7 +43,7 @@
 | `chrome.offscreen.createDocument` / `closeDocument` | 建 / 关合成页，见第 6 节 |
 | `chrome.runtime.sendMessage` / `chrome.runtime.lastError` | 与合成页通信，见第 7 节 |
 | `chrome.downloads.download` / `search` / `onChanged` | 下载导出，见第 8 节 |
-| `chrome.scripting.executeScript` | 拖放导出，见第 9 节 |
+| `chrome.scripting.executeScript` | 拖放导出，见第 9 节；经 `inject.js` 的 `inject` 调用 |
 
 ## 3. 录制状态与帧
 
@@ -216,12 +216,13 @@
 
 ## 9. 拖放到页面
 
-- 用 `chrome.scripting.executeScript({ target: { tabId }, func, args })` 在目标标签主 frame 执行一个注入函数（`func` + `args` 形式，`args` 只含可序列化值）。
+- 用 `chrome.scripting.executeScript({ target: { tabId }, func, args })` 在目标标签主 frame 执行一个注入函数（`func` + `args` 形式，`args` 只含可序列化值；最后一个是放弃等待的时刻）。经 `inject` 调用（`specs/inject.md`），有时限。
 - 注入函数在页面里的行为：
   - 用 `new DataTransfer()` 建数据载体、`items.add(file)` 装入文件（不用其他方式构造）；
   - 把 GIF 的 base64 解码成一个 `File`：名字 = 导出文件名，类型 `image/gif`，内容 = 解码后的字节；
   - 找到视口坐标（第 6 节换算结果）处的元素，依次向它派发 `dragenter`、`dragover`、`drop` 三个 `DragEvent`（HTML 拖放标准的放下序列），每个都 `bubbles: true`、`cancelable: true`，`dataTransfer` 里恰好装这一个文件，`clientX` / `clientY` 为该视口坐标；
   - 该处没有元素 → 抛错；
+  - 脚本迟到（扩展已放弃等待）→ 什么都不做；
   - 成功时返回真值（内容自定）。
 - 结果判定：`executeScript` reject → 原样失败；返回的第一项没有真值 `result`（注入函数抛错时浏览器就是这样） → 失败（普通 Error，文案自定）。
 

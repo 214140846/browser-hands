@@ -4,18 +4,25 @@
 // Stop 点击（content 发来的 STOP）和状态小窗的"全部停止"都走 stopCalls，让进行中的调用返回 stopped。
 import { stoppedError } from './abort.js'
 import { listSessions } from './sessions.js'
+import { limited } from './limits.js'
 
 const HIDE_DELAY_MS = 1500
 
 const calls = new Set() // {sessionId, tabId, stop}
 const hideTimers = new Map() // tabId -> timer
 
+// 指示器只是给人看的，绝不能拖住动作：不等页面加载完（injectImmediately；默认要等，加载不完就一直不返回），
+// 并且最多等 INDICATOR_MS，没回就当没画成
+const INDICATOR_MS = 1500
+const script = (tabId, what) => limited('the page indicator', () => chrome.scripting.executeScript({ target: { tabId }, injectImmediately: true, ...what }), INDICATOR_MS)
+const invoke = (tabId, op, args) => script(tabId, { func: (o, a) => window.__jevIndicator?.[o](...a) ?? null, args: [op, args] })
+
 // 先试调页内函数，没有（页面刚刷新 / 第一次）才注入 indicator-page.js，之后复用
 async function inPage(tabId, op, args = []) {
-  const call = () => chrome.scripting.executeScript({ target: { tabId }, func: (o, a) => window.__jevIndicator?.[o](...a) ?? null, args: [op, args] })
+  const call = () => invoke(tabId, op, args)
   let [r] = await call()
   if (r?.result == null) {
-    await chrome.scripting.executeScript({ target: { tabId }, files: ['indicator-page.js'] })
+    await script(tabId, { files: ['indicator-page.js'] })
     ;[r] = await call()
   }
   return r?.result ?? null
@@ -39,10 +46,10 @@ export { CURSOR_WAIT_MS }
 // 只对页面里已有指示器的标签生效（不会为了隐藏而注入脚本）；返回是否真的隐藏了
 async function inPageIfPresent(tabId, op, args = []) {
   try {
-    const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: (o, a) => window.__jevIndicator?.[o](...a) ?? null, args: [op, args] })
+    const [r] = await invoke(tabId, op, args)
     return r?.result != null
   } catch {
-    return false // 受保护页面 / 标签已关
+    return false // 受保护页面 / 标签已关 / 页面没回应
   }
 }
 
@@ -64,7 +71,7 @@ export function trackCall(sessionId, tabId) {
   const controller = new AbortController() // Stop 时 abort，动作据此真中止
   const stopped = new Promise((_, rej) => (rejectStopped = rej))
   stopped.catch(() => {})
-  const c = { sessionId, tabId, stop: () => (controller.abort(), rejectStopped(stoppedError())) }
+  const c = { sessionId, tabId, abort: () => controller.abort(), stop: () => (controller.abort(), rejectStopped(stoppedError())) }
   calls.add(c)
   if (tabId !== undefined) {
     clearTimeout(hideTimers.get(tabId))
@@ -88,6 +95,11 @@ export function trackCall(sessionId, tabId) {
       )
     },
   }
+}
+
+// 没人在等结果了（会话断开；sessionId 缺省 = 整条连接断开）：中止还在做的动作，免得事后才点下去
+export function abortCalls(sessionId) {
+  for (const c of calls) if (sessionId === undefined || c.sessionId === sessionId) c.abort()
 }
 
 // tabId 缺省 = 全部；返回被停掉的调用数

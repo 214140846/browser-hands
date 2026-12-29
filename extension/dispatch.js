@@ -3,13 +3,15 @@
 import { redactUrl, redactTitle } from './redact.js'
 import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
-import { CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
+import { abortCalls, CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
+import { api, callLimitMs, limited, makeTrail } from './limits.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
 import { navigate as navigateTab } from './navigate.js'
 import { observe } from './observe.js'
 import { recordAction, gifCreator } from './gif-recorder.js'
 import { click, hover, type as typeText, key as pressKey, wheel, drag, modifierMask, isZoomChord } from './input.js'
 import {
+  withAwake,
   withBackground,
   wakeHidden,
   beginClickInterception,
@@ -35,6 +37,7 @@ const WHEEL_STEP_PX = 100
 const WHEEL_FALLBACK_MS = 6000
 const WAIT_MAX_SECONDS = 10
 const REPEAT_MAX = 100
+const HINT_MS = 2500 // 附带的 WebMCP 提示最多等这么久
 
 // 刷新快捷键 -> 是否绕过缓存
 const REFRESH_KEYS = new Map([
@@ -60,7 +63,7 @@ const connects = new Map() // requestId -> { finish, windowId, settled }
 // ---------- 握手 ----------
 export async function profileEmail() {
   try {
-    const info = await chrome.identity.getProfileUserInfo({ accountStatus: 'ANY' })
+    const info = await api.identity.getProfileUserInfo({ accountStatus: 'ANY' })
     return typeof info?.email === 'string' ? info.email : ''
   } catch {
     return ''
@@ -68,13 +71,13 @@ export async function profileEmail() {
 }
 
 async function hello() {
-  const stored = await chrome.storage.local.get(['profileId', 'profileName'])
+  const stored = await limited('chrome.storage.local.get', () => chrome.storage.local.get(['profileId', 'profileName']))
   let profileId = stored.profileId
   if (typeof profileId !== 'string' || !profileId) {
     profileId = crypto.randomUUID()
     await chrome.storage.local.set({ profileId })
   }
-  const platform = await chrome.runtime.getPlatformInfo()
+  const platform = await api.runtime.getPlatformInfo()
   return {
     profileId,
     platform: platform.os,
@@ -204,7 +207,7 @@ const prefixCompact = (text, frameId) => (frameId ? text.replace(/^ref_/gm, `f${
 
 async function maybeWebMcpHint(tabId) {
   try {
-    return formatHint(await peekTools(tabId))
+    return formatHint(await limited('the WebMCP probe', () => peekTools(tabId), HINT_MS))
   } catch {
     return ''
   }
@@ -243,6 +246,7 @@ async function readPage(params, s, g) {
     pieces.push(`--- iframe f${frameId} ---`, prefixRefs(result.pageContent, frameId))
     if (result.compact) lists.push(prefixCompact(result.compact, frameId))
   }
+  if (main.partial) pieces.push('--- iframes not listed: at least one of them did not answer in time ---')
   const out = { ...main.result, pageContent: redactLinks(pieces.join('\n')), tabId }
   const offscreen = frames.reduce((n, f) => n + (f.result.offscreen ?? 0), 0)
   if (offscreen) out.offscreen = offscreen
@@ -265,8 +269,8 @@ async function formInput(params, s, g, signal) {
   const tabId = resolveTabId(params, s)
   const { ref, value } = params
   if (!ref || value === undefined || value === null) throw invalid('form_input needs a non-empty "ref" and a "value"')
-  checkAbort(signal)
   await g.check('form_input')
+  checkAbort(signal)
   const res = await callOnRef(tabId, ref, 'formInput', [value])
   if (res.error) throw pageError(res, res.errorCode)
   return { tabId, output: res.output }
@@ -291,14 +295,20 @@ const describePoint = (p) => (p.ref ? p.ref : `${round(p.coordinate[0])},${round
 
 const clicker = (label, button, count, intercept) => async (c) => {
   pointNeeded(c.params)
+  c.trail.input = 'none'
   await c.recheck(label)
+  c.trail.at('find the target')
   const [x, y] = await resolvePoint(c, label)
   const mask = c.params.modifiers ? modifierMask(c.params.modifiers) : 0
+  c.trail.at('move the cursor')
   await pointIndicator(c.tabId, x, y, CURSOR_WAIT_MS) // 等光标走到再点（≤250ms），轨迹才看得见
+  c.trail.at('prepare the page for the click')
   const token = intercept ? await beginClickInterception(c.tabId) : null
-  const before = () => {
-    checkAbort(c.signal)
-    return c.g.check(`${label} (before press)`)
+  const before = async () => {
+    await c.g.check(`${label} (before press)`)
+    checkAbort(c.signal) // 放在最后：查网站期间调用可能已超时，之后不能再按下
+    c.trail.input = 'sending'
+    c.trail.at('press the mouse button')
   }
   try {
     await withIndicatorHidden(c.tabId, () => step(c.tabId, () => click(c.tabId, x, y, button, count, mask, before, c.signal)), [Math.round(x), Math.round(y)])
@@ -306,6 +316,8 @@ const clicker = (label, button, count, intercept) => async (c) => {
     if (intercept) await abortClickInterception(token)
     throw e
   }
+  c.trail.input = 'sent'
+  c.trail.at('look for new tabs')
   const note = intercept ? newTabNote(await finishClickInterception(token, c.s)) : ''
   return { output: `${label} @ ${describePoint(c.params)}${note}` }
 }
@@ -320,16 +332,19 @@ const keyAction = async (c) => {
   const refresh = keys.length === 1 ? REFRESH_KEYS.get(keys[0].toLowerCase()) : undefined
   if (refresh !== undefined) {
     await c.recheck('key')
-    await chrome.tabs.reload(c.tabId, { bypassCache: refresh })
+    await api.tabs.reload(c.tabId, { bypassCache: refresh })
     return { output: `reload | ${keys[0]}` }
   }
   const zoomKey = keys.find((k) => isZoomChord(k))
   if (zoomKey !== undefined) throw invalid(`Page zoom shortcut is not allowed: ${zoomKey}`)
+  c.trail.input = 'none'
   await c.recheck('key')
+  c.trail.at('press the keys')
   await step(c.tabId, async () => {
     for (let i = 0; i < repeat; i++) {
       for (const k of keys) {
         checkAbort(c.signal)
+        c.trail.input = 'sending'
         await pressKey(c.tabId, k)
       }
     }
@@ -352,8 +367,12 @@ const scrollAction = async (c) => {
   await c.recheck('scroll')
   const [x, y] = toViewport(c.tabId, coordinate, 'scroll')
   const [dx, dy] = DIRECTIONS[dir](amount * WHEEL_STEP_PX)
+  c.trail.input = 'none'
   await pointIndicator(c.tabId, x, y, CURSOR_WAIT_MS)
   await step(c.tabId, async () => {
+    checkAbort(c.signal)
+    c.trail.input = 'sending'
+    c.trail.at('scroll')
     let timer
     const timeout = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('wheel did not respond')), WHEEL_FALLBACK_MS)
@@ -374,8 +393,10 @@ const shotAction = (isZoom) => async (c) => {
   await c.recheck(isZoom ? 'zoom' : 'screenshot')
   const { scale, region } = c.params
   return step(c.tabId, async () => {
+    c.trail.at('wake the page')
     await wakeHidden(c.tabId)
-    const shot = isZoom ? await zoom(c.tabId, region, scale, c.g) : await screenshot(c.tabId, scale, c.g)
+    c.trail.at('capture the image')
+    const shot = isZoom ? await zoom(c.tabId, region, scale, c.g) : await screenshot(c.tabId, scale, c.g, c.s?.id)
     const imageId = cacheImage(c.s?.id ?? c.s?.name ?? '', shot.base64, shot.format)
     const size = `${shot.width}x${shot.height}`
     const output = isZoom
@@ -404,15 +425,27 @@ const ACTIONS = {
     await c.recheck('drag')
     const a = toViewport(c.tabId, from, 'drag start')
     const b = toViewport(c.tabId, to, 'drag end')
+    c.trail.input = 'none'
     await pointIndicator(c.tabId, a[0], a[1])
-    await step(c.tabId, () => drag(c.tabId, a, b, c.signal))
+    await step(c.tabId, () => {
+      checkAbort(c.signal)
+      c.trail.input = 'sending'
+      c.trail.at('drag')
+      return drag(c.tabId, a, b, c.signal)
+    })
     return { output: `drag ${round(from[0])},${round(from[1])} => ${round(to[0])},${round(to[1])}` }
   },
   type: async (c) => {
     const { text } = c.params
     if (typeof text !== 'string' || !text) throw invalid('"text" must be a non-empty string')
     await c.recheck('type')
-    await step(c.tabId, () => typeText(c.tabId, text, c.signal))
+    c.trail.input = 'none'
+    await step(c.tabId, () => {
+      checkAbort(c.signal)
+      c.trail.input = 'sending'
+      c.trail.at('type the text')
+      return typeText(c.tabId, text, c.signal)
+    })
     return { output: `type | ${text}` }
   },
   key: keyAction,
@@ -434,13 +467,27 @@ const ACTIONS = {
   zoom: shotAction(true),
 }
 
-async function computer(params, s, g, signal) {
+// 里层先到时限时，也说明走到了哪一步、输入发没发出去
+const TIMEOUTS = new Set(['browser_timeout', 'cdp_timeout', 'page_loading'])
+function explainTimeout(e, trail) {
+  const where = TIMEOUTS.has(e?.code) ? trail.text() : ''
+  if (where) e.message = `${String(e.message).replace(/[.\s]*$/, '')}. ${where}`
+  return e
+}
+
+async function computer(params, s, g, signal, _sessionId, trail) {
   const tabId = resolveTabId(params, s)
   checkAbort(signal)
   const { action } = params
   if (typeof action !== 'string' || !Object.hasOwn(ACTIONS, action)) throw invalid(`computer: unsupported action ${action}`)
-  const c = { params, s, g, signal, tabId, recheck: (stage) => g.check(`computer ${stage}`) }
-  const result = await ACTIONS[action](c)
+  const c = { params, s, g, signal, tabId, trail, recheck: (stage) => g.check(`computer ${stage}`) }
+  let result
+  try {
+    result = await ACTIONS[action](c)
+  } catch (e) {
+    throw explainTimeout(e, trail)
+  }
+  trail.at('record the action')
   await recordAction(s, tabId, 'computer', params, result)
   return { tabId, ...result }
 }
@@ -464,13 +511,13 @@ async function tabsContext(params, s) {
 async function tabsCreate(_params, s) {
   // 会话的标签已全关（组已消失）：新开的标签就是新组的主标签
   if (!(await listTabs(s)).length) return { tabId: await reopen(s), title: '', url: 'about:blank' }
-  const tab = await chrome.tabs.create({ windowId: s.windowId, active: false, url: 'about:blank' })
+  const tab = await api.tabs.create({ windowId: s.windowId, active: false, url: 'about:blank' })
   await joinGroup(s, tab.id)
   return { tabId: tab.id, title: '', url: 'about:blank' }
 }
 
 async function tabsClose(params) {
-  await chrome.tabs.remove(params.tabId)
+  await api.tabs.remove(params.tabId)
   return { tabId: params.tabId }
 }
 
@@ -497,9 +544,9 @@ const METHODS = {
   get_page_text: [T, getPageText],
   form_input: [A, formInput],
   computer: [T, computer],
-  javascript_tool: [T, (p, s, g) => javascriptTool(p, s, g)],
-  file_upload: [A, (p, s, g) => fileUpload(p, s, g)],
-  upload_image: [A, (p, s, g) => uploadImage(p, s, g)],
+  javascript_tool: [T, (p, s, g, signal) => javascriptTool(p, s, g, signal)],
+  file_upload: [A, (p, s, g, signal) => fileUpload(p, s, g, signal)],
+  upload_image: [A, (p, s, g, signal) => uploadImage(p, s, g, signal)],
   webmcp_list: [T, (p, s, g) => webmcpList(p, s, g)],
   webmcp_call: [A, (p, s, g, signal) => webmcpCall(p, s, g, signal)],
   navigate: [N, navigateTool],
@@ -514,8 +561,8 @@ const METHODS = {
   jev_observe: [P, (p, s, _g, signal) => observe(resolveTabId(p, s), { max: p.max }, signal)],
   jev_task_release: [O, taskRelease],
   gif_creator: [P, async (p, s) => ({ tabId: resolveTabId(p, s), ...(await gifCreator(p, s, resolveTabId(p, s))) })],
-  batch_begin: [O, () => (beginBatch(), {})],
-  batch_end: [O, () => (endBatch(), {})],
+  batch_begin: [O, (_p, s) => (beginBatch(s?.id), {})],
+  batch_end: [O, (_p, s) => (endBatch(s?.id), {})],
   read_console_messages: [P, (p, s) => readConsole(p, s, undefined)],
   read_network_requests: [P, (p, s) => readNetwork(p, s, undefined)],
   resize_window: [P, (p, s, g, signal) => resizeWindow(p, signal)],
@@ -528,28 +575,79 @@ const METHODS = {
 const LAZY = new Set(['tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'batch_begin', 'batch_end', 'jev_task_release'])
 
 // ---------- 入口 ----------
-export async function handle(method, params, sessionId) {
+// 收尾用的方法：晚到也要做，不然状态收不回来
+const NEVER_EXPIRES = new Set(['session_closed', 'batch_end', 'jev_task_release', 'connect_cancel'])
+
+/** 和 host 的连接断了：没人在等结果，中止所有进行中的动作，放掉任务守卫 */
+export function dropConnection() {
+  abortCalls()
+  for (const [id, t] of [...tasks]) {
+    tasks.delete(id)
+    t.release()
+  }
+  stoppedSessions.clear() // 上面的中止不是用户点的 Stop，重连后同一个会话还要能用
+}
+
+// 每次调用都在限定时间内给出结果或错误；到时就中止动作，之后不再发任何输入。
+// expiresAt：server 放弃等待的时刻。扩展卡过一阵、恢复后才收到的调用直接拒绝，不能补做
+export async function handle(method, params, sessionId, expiresAt) {
+  if (typeof expiresAt === 'number' && Date.now() > expiresAt && !NEVER_EXPIRES.has(method)) {
+    throw fail('call_expired', `Nothing was run: ${method} reached the extension after its time limit.`)
+  }
+  // 收到时已经过去一段时间：做不过 server 放弃等待的时刻
+  const ms = Math.min(callLimitMs(method, params), typeof expiresAt === 'number' ? Math.max(1, expiresAt - Date.now()) : Infinity)
+  const trail = makeTrail()
+  const job = dispatch(method, params, sessionId, trail)
+  if (!Number.isFinite(ms)) return job
+  job.catch(() => {}) // 超时之后它才失败时，不留未处理的拒绝
+  let timer
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      trail.over = true
+      trail.abort()
+      const what = method === 'computer' && params.action ? `${method} ${params.action}` : method
+      reject(fail('call_timeout', `${what} did not finish within ${ms} ms and was stopped. ${trail.text()}`.trim()))
+    }, ms)
+  })
+  return Promise.race([job, late]).finally(() => clearTimeout(timer))
+}
+
+async function dispatch(method, params, sessionId, trail) {
   if (method === 'session_closed') {
+    abortCalls(sessionId)
     dropSessionState(sessionId)
     return closeSession(sessionId)
   }
   if (method === 'tabs_close_group' && sessionId) return closeGroup(sessionId)
   if (!Object.hasOwn(METHODS, method)) throw fail('unknown_method', `no handler registered for "${method}"`)
   const [kind, run] = METHODS[method]
-  if (!sessionId) return run(params, undefined, undefined, undefined, undefined)
+  if (!sessionId) return run(params, undefined, undefined, undefined, undefined, trail)
   if (stoppedSessions.has(sessionId) && method !== 'jev_task_release' && method !== 'batch_end') throw stoppedError()
 
   const lazy = LAZY.has(method) && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
+  trail.at('prepare the tab group')
   const s = await beginCall(sessionId, { lazy })
   try {
+    if (trail.over) throw stoppedError() // 准备标签组期间整次调用已超时
+    trail.at('check the tab')
     if (params.tabId !== undefined && method !== 'tabs_context_mcp' && method !== 'tabs_create_mcp') await admit(s, params.tabId)
     const tab = kind.tab ? resolveTabId(params, s) : undefined
+    if (trail.over) throw stoppedError()
     const call = trackCall(sessionId, tab)
+    trail.abort = call.abort
     try {
       call.stopped.catch(() => {})
-      const start = async () => run(params, s, kind.guard ? await startGuard(tab) : undefined, call.signal, sessionId)
+      const start = async () => {
+        trail.at('check the page')
+        const g = kind.guard ? await startGuard(tab) : undefined
+        checkAbort(call.signal)
+        if (method !== 'computer') trail.at(`run ${method}`) // computer 自己逐步记
+        return run(params, s, g, call.signal, sessionId, trail)
+      }
       // jev_task_guard 会一直等到任务结束，不能让它占着调试器
-      const work = () => (kind.tab && method !== 'jev_task_guard' ? withViewport(tab, () => (checkAbort(call.signal), start())) : start()) // 恢复模拟要等几秒，期间可能已被 Stop
+      const show = () => (kind.tab && method !== 'jev_task_guard' ? withViewport(tab, () => (checkAbort(call.signal), start())) : start()) // 恢复模拟要等几秒，期间可能已被 Stop
+      // 要页面回应的调用先保证页面醒着；navigate 不需要旧页面回应，被卸载的标签也能打开新地址
+      const work = kind.page && method !== 'navigate' ? () => withAwake(resolveTabId(params, s), show) : show
       const job = kind.page ? stopOnDialog(resolveTabId(params, s), work, { abort: call.abort, attach: kind.attach }) : work()
       job.catch(() => {})
       return await Promise.race([job, call.stopped])

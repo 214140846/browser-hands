@@ -1,7 +1,8 @@
-// 会话 ↔ 标签组。一切建组/改组都排进 serial 队列；靠 Chrome 事件自愈，不轮询。
+// 会话 ↔ 标签组。一切建组/改组都排进会话自己的 serial 队列；靠 Chrome 事件自愈，不轮询。
 // 不支持标签组的浏览器退到「清单模式」：会话自己记 tabIds，不碰任何 tabGroups 接口。
 // 判据只有两条，都不靠猜：没有 chrome.tabGroups；或 host 报告拉起它的是 Arc（Arc 有这个接口，但 chrome.tabs.group 永不返回）。
 import { browserKind } from './browser.js'
+import { api, limited } from './limits.js'
 
 const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']
 const IDLE_MS = 20000
@@ -15,10 +16,14 @@ let owned = {}
 export const sessionClosedHooks = [] // (tabIds, sessionId) => void；调试器模块接在这里解除挂载
 
 function load() {
-  return (loaded ??= Promise.all([chrome.storage.session.get(['sessions', 'nextColor']), chrome.storage.local.get('ownedGroups')]).then(([r, l]) => {
+  const read = () => Promise.all([chrome.storage.session.get(['sessions', 'nextColor']), chrome.storage.local.get('ownedGroups')])
+  return (loaded ??= limited('chrome.storage', read).then(([r, l]) => {
     for (const [k, v] of Object.entries(r.sessions ?? {})) sessions.set(k, { ...v, id: k, running: 0, timer: null })
     nextColor = r.nextColor ?? 0
     owned = l.ownedGroups ?? {}
+  }).catch((e) => {
+    loaded = undefined // 下次调用再读，不能一次失败就永远坏掉
+    throw e
   }))
 }
 
@@ -28,7 +33,7 @@ function save() {
     out[k] = { name: s.name, task: s.task, taskByAgent: s.taskByAgent, groupId: s.groupId, mainTabId: s.mainTabId, color: s.color, windowId: s.windowId, emptied: s.emptied }
     if (s.tabIds) out[k].tabIds = s.tabIds
   }
-  return chrome.storage.session.set({ sessions: out, nextColor })
+  return limited('chrome.storage.session.set', () => chrome.storage.session.set({ sessions: out, nextColor }))
 }
 
 // ---------- 本工具建过的组（登记表） ----------
@@ -39,7 +44,7 @@ function remember(s) {
   owned[k] = Date.now()
   const keep = Object.entries(owned).sort((a, b) => b[1] - a[1]).slice(0, OWNED_MAX)
   owned = Object.fromEntries(keep)
-  return chrome.storage.local.set({ ownedGroups: owned }).catch(() => {})
+  return limited('chrome.storage.local.set', () => chrome.storage.local.set({ ownedGroups: owned })).catch(() => {})
 }
 function forget(s) {
   const k = ownKey(labelOf(s), s.color)
@@ -47,15 +52,17 @@ function forget(s) {
   // 别的存活会话还在用同样的文字和颜色时保留
   if ([...sessions.values()].some((x) => x !== s && ownKey(labelOf(x), x.color) === k)) return
   delete owned[k]
-  return chrome.storage.local.set({ ownedGroups: owned }).catch(() => {})
+  return limited('chrome.storage.local.set', () => chrome.storage.local.set({ ownedGroups: owned })).catch(() => {})
 }
 
-let queue = Promise.resolve()
-function serial(fn) {
-  const p = queue.then(fn)
-  queue = p.catch(() => {})
+// 每个会话一条队列：浏览器不回某个会话的分组调用时，不拖住别的会话
+function serial(owner, fn) {
+  const p = (owner.queue ?? Promise.resolve()).then(fn)
+  owner.queue = p.catch(() => {})
   return p
 }
+// 关标签另走一条全局队列：两个会话同时关同一个窗口里的标签时，都会以为对方的标签还在，结果把窗口关没了
+const closing = {}
 
 const labelOf = (s) => `${s.name}${s.task ? ` · ${s.task}` : ''}`
 const titleOf = (s) => `${s.running > 0 ? '⌛' : '✅'} ${labelOf(s)}`
@@ -82,7 +89,7 @@ export function setTask(s, name, byAgent = true) {
   if (byAgent) s.taskByAgent = true
   if (task === (s.task ?? '')) return Promise.resolve()
   s.task = task
-  return serial(async () => {
+  return serial(s, async () => {
     await syncGroup(s).catch(() => {})
     await save()
   })
@@ -102,29 +109,65 @@ async function retryDrag(fn) {
   }
 }
 
-const groupTabs = (arg) => retryDrag(() => chrome.tabs.group(arg))
+// ---------- 标签组接口的保护 ----------
+// 有的浏览器会让扩展看到 0×0 的空壳窗口（Dia 的窗口正显示别的 space 时，2026-12 实测）：对它建组、查组永不返回，
+// 而 tabGroups.query({})、tabGroups.get 要翻遍所有窗口，也跟着永不返回。所以不碰空壳窗口，查组只问标签所在的那个窗口。
+const RENAME_WAIT_MS = 1000
+const RENAME_RETRY_MS = 30000
+
+const isShell = (w) => w.width === 0 && w.height === 0
+
+// 组里还有没有标签、在哪个窗口。tabs.query 不受空壳窗口影响；组空了浏览器会自己删掉它
+const groupTab = async (groupId) => (groupId >= 0 ? (await api.tabs.query({ groupId }))[0] : undefined)
+
+const groupTabs = (arg) => retryDrag(() => api.tabs.group(arg))
+
+// 分组并记下组 id。浏览器不回分组调用时标签本身是好的：会话改走清单模式，不让调用失败
+async function groupInto(s, arg) {
+  try {
+    s.groupId = await groupTabs(arg)
+  } catch (e) {
+    const id = arg.tabIds[0]
+    if (e?.code !== 'browser_timeout' || !(await api.tabs.get(id).catch(() => null))) throw e
+    const had = await listTabs(s).catch(() => [])
+    await forget(s) // 旧组还留在界面上；撤销登记，免得孤儿清理把它当遗留组关掉
+    s.tabIds = [...new Set([...had.map((t) => t.id), id])]
+    s.groupId = -1
+  }
+}
 
 async function pickWindow() {
-  try {
-    return (await chrome.windows.getLastFocused({ windowTypes: ['normal'] })).id
-  } catch {
-    return (await chrome.windows.getAll({ windowTypes: ['normal'] }))[0]?.id
-  }
+  const last = await api.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null)
+  if (last && !isShell(last)) return last.id
+  const all = await api.windows.getAll({ windowTypes: ['normal'] })
+  return (all.find((w) => !isShell(w)) ?? last ?? all[0])?.id
 }
 
 async function syncGroup(s) {
   if (listed(s) || s.groupId < 0) return
-  const g = await chrome.tabGroups.get(s.groupId)
+  const tab = await groupTab(s.groupId)
+  if (!tab) return
+  const g = (await api.tabGroups.query({ windowId: tab.windowId })).find((x) => x.id === s.groupId)
+  if (!g) return
   const title = titleOf(s)
   await remember(s)
-  if (g.title !== title || g.color !== s.color) await chrome.tabGroups.update(s.groupId, { title, color: s.color })
+  if (g.title === title && g.color === s.color) return
+  // 改名也可能不返回。名字只是给人看的：最多等 RENAME_WAIT_MS，上一次还没返回时隔一阵再试
+  if (s.renamingSince && Date.now() - s.renamingSince < RENAME_RETRY_MS) return
+  const since = (s.renamingSince = Date.now())
+  const job = Promise.resolve(chrome.tabGroups.update(s.groupId, { title, color: s.color }))
+  const settle = () => {
+    if (s.renamingSince === since) s.renamingSince = undefined
+  }
+  job.then(settle, settle)
+  await limited('chrome.tabGroups.update', () => job, RENAME_WAIT_MS)
 }
 
 async function aliveTabs(ids) {
   const tabs = []
   for (const id of new Set(ids)) {
     if (id < 0) continue
-    const t = await chrome.tabs.get(id).catch(() => null)
+    const t = await api.tabs.get(id).catch(() => null)
     if (t) tabs.push(t)
   }
   return tabs
@@ -140,16 +183,16 @@ function markEmpty(s) {
 }
 
 async function repairGroup(s, lazy) {
-  const main = s.mainTabId >= 0 ? await chrome.tabs.get(s.mainTabId).catch(() => null) : null
+  const main = s.mainTabId >= 0 ? await api.tabs.get(s.mainTabId).catch(() => null) : null
   if (main && s.groupId >= 0 && main.groupId === s.groupId) {
     // 正常
   } else if (main) {
     // 主标签被拖出组：老组还在就归队，否则重建
-    const old = s.groupId >= 0 ? await chrome.tabGroups.get(s.groupId).catch(() => null) : null
+    const old = await groupTab(s.groupId)
     s.windowId = main.windowId
-    s.groupId = await groupTabs(old ? { tabIds: [main.id], groupId: s.groupId } : { tabIds: [main.id] })
+    await groupInto(s, old ? { tabIds: [main.id], groupId: s.groupId } : { tabIds: [main.id] })
   } else {
-    const rest = s.groupId >= 0 ? await chrome.tabs.query({ groupId: s.groupId }) : []
+    const rest = s.groupId >= 0 ? await api.tabs.query({ groupId: s.groupId }) : []
     if (rest.length) {
       s.mainTabId = rest[0].id // 主标签被关但组里还有别的，接着用
       s.windowId = rest[0].windowId
@@ -157,14 +200,14 @@ async function repairGroup(s, lazy) {
       markEmpty(s)
       return
     } else {
-      const t = await chrome.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
+      const t = await api.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
       s.mainTabId = t.id
       s.windowId = t.windowId
-      s.groupId = await groupTabs({ tabIds: [t.id], createProperties: { windowId: t.windowId } })
+      await groupInto(s, { tabIds: [t.id], createProperties: { windowId: t.windowId } })
       s.emptied = false
     }
   }
-  await syncGroup(s)
+  await syncGroup(s).catch(() => {}) // 组名、颜色改不了不影响干活
 }
 
 // 清单模式：只认 s.tabIds 里还活着的标签；全没了就新开一个空白页当主标签
@@ -179,7 +222,7 @@ async function repairList(s, lazy) {
     return
   }
   if (keepEmpty(s, lazy)) return markEmpty(s)
-  const t = await chrome.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
+  const t = await api.tabs.create({ windowId: await pickWindow(), active: false, url: 'about:blank' })
   s.mainTabId = t.id
   s.windowId = t.windowId
   s.tabIds = [t.id]
@@ -200,7 +243,7 @@ export async function beginCall(sessionId, { lazy = false } = {}) {
   s.running++
   clearTimeout(s.timer)
   try {
-    await serial(async () => {
+    await serial(s, async () => {
       await repair(s, lazy)
       await save()
     })
@@ -215,19 +258,19 @@ export function endCall(s) {
   s.running--
   if (s.running > 0) return
   s.timer = setTimeout(() => {
-    if (s.running === 0) serial(() => syncGroup(s)).catch(() => {})
+    if (s.running === 0) serial(s, () => syncGroup(s)).catch(() => {})
   }, IDLE_MS)
 }
 
 export async function listTabs(s) {
   if (listed(s)) return aliveTabs(s.tabIds)
   if (s.groupId < 0) return [] // 组已关：不能按 groupId -1 查（那是所有无组标签）
-  return chrome.tabs.query({ groupId: s.groupId })
+  return api.tabs.query({ groupId: s.groupId })
 }
 
 // 会话的标签已全关时（tabs_create_mcp 用）：照首次调用的规则新开主标签和组，返回主标签 id
 export function reopen(s) {
-  return serial(async () => {
+  return serial(s, async () => {
     await repair(s, false)
     await save()
     return s.mainTabId
@@ -235,9 +278,11 @@ export function reopen(s) {
 }
 
 export function joinGroup(s, tabId) {
-  return serial(async () => {
-    if (!listed(s)) return groupTabs({ tabIds: [tabId], groupId: s.groupId })
-    if (!s.tabIds.includes(tabId)) s.tabIds.push(tabId)
+  return serial(s, async () => {
+    if (!listed(s)) {
+      await groupInto(s, { tabIds: [tabId], groupId: s.groupId })
+      if (!listed(s)) return
+    } else if (!s.tabIds.includes(tabId)) s.tabIds.push(tabId)
     await save()
   })
 }
@@ -245,9 +290,9 @@ export function joinGroup(s, tabId) {
 // 准入：标签必须在本会话组里（清单模式：在本会话的标签清单里）
 export async function admit(s, tabId) {
   if (listed(s)) {
-    if (s.tabIds.includes(tabId) && (await chrome.tabs.get(tabId).catch(() => null))) return
+    if (s.tabIds.includes(tabId) && (await api.tabs.get(tabId).catch(() => null))) return
   } else {
-    const t = await chrome.tabs.get(tabId).catch(() => null)
+    const t = await api.tabs.get(tabId).catch(() => null)
     if (t && s.groupId >= 0 && t.groupId === s.groupId) return
   }
   const ids = (await listTabs(s)).map((x) => x.id)
@@ -257,7 +302,7 @@ export async function admit(s, tabId) {
 export const resolveTabId = (params, s) => params.tabId ?? s.mainTabId
 
 const sessionTabs = async (s) =>
-  listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? chrome.tabs.query({ groupId: s.groupId }).catch(() => []) : []
+  listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? api.tabs.query({ groupId: s.groupId }).catch(() => []) : []
 
 // 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
 // 窗口关了在 Windows / Linux 上可能让整个浏览器退出
@@ -265,10 +310,10 @@ async function closeTabs(tabs) {
   const byWindow = new Map()
   for (const t of tabs) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
   for (const [windowId, ids] of byWindow) {
-    const all = await chrome.tabs.query({ windowId }).catch(() => [])
-    if (all.length && all.every((t) => ids.includes(t.id))) await chrome.tabs.create({ windowId, active: true }).catch(() => {})
+    const all = await api.tabs.query({ windowId }).catch(() => [])
+    if (all.length && all.every((t) => ids.includes(t.id))) await api.tabs.create({ windowId, active: true }).catch(() => {})
   }
-  await Promise.all(tabs.map((t) => Promise.resolve(chrome.tabs.remove(t.id)).catch(() => {})))
+  await Promise.all(tabs.map((t) => api.tabs.remove(t.id).catch(() => {})))
   return tabs.map((t) => t.id)
 }
 
@@ -277,8 +322,9 @@ export async function closeGroup(sessionId) {
   await load()
   const s = sessions.get(sessionId)
   if (!s) return { closedTabIds: [] }
-  return serial(async () => {
-    const ids = await closeTabs(await sessionTabs(s))
+  return serial(s, async () => {
+    const tabs = await sessionTabs(s)
+    const ids = await serial(closing, () => closeTabs(tabs))
     await forget(s)
     markEmpty(s)
     await save()
@@ -300,9 +346,9 @@ export async function closeSession(sessionId) {
       await h(ids, sessionId)
     } catch {}
   }
-  await serial(async () => {
+  await serial(s, async () => {
     sessions.delete(sessionId)
-    await closeTabs(tabs)
+    await serial(closing, () => closeTabs(tabs))
     await forget(s)
     await save()
   })
@@ -314,14 +360,16 @@ export async function closeSession(sessionId) {
 export async function sweepOrphans() {
   await load()
   if (await groupsUnusable()) return 0
-  return serial(async () => {
-    const live = new Set([...sessions.values()].map((s) => s.groupId).filter((g) => g >= 0))
+  return serial(closing, async () => {
     let closed = 0
-    for (const g of await chrome.tabGroups.query({})) {
-      if (live.has(g.id)) continue
+    const wins = (await api.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !isShell(w))
+    const groups = await Promise.all(wins.map((w) => api.tabGroups.query({ windowId: w.id }).catch(() => [])))
+    for (const g of groups.flat()) {
+      // 关之前当场查：查组期间别的会话可能刚建好它
+      if ([...sessions.values()].some((s) => s.groupId === g.id)) continue
       const m = STATUS_RE.exec(g.title ?? '')
       if (!m || owned[ownKey(m[1], g.color)] === undefined) continue
-      await closeTabs(await chrome.tabs.query({ groupId: g.id }).catch(() => []))
+      await closeTabs(await api.tabs.query({ groupId: g.id }).catch(() => []))
       closed++
     }
     return closed
@@ -348,7 +396,7 @@ export function ownsTab(s, tab) {
 chrome.tabGroups?.onUpdated.addListener(async (g) => {
   await load()
   for (const s of sessions.values()) {
-    if (s.groupId === g.id && (g.title !== titleOf(s) || g.color !== s.color)) serial(() => syncGroup(s)).catch(() => {})
+    if (s.groupId === g.id && (g.title !== titleOf(s) || g.color !== s.color)) serial(s, () => syncGroup(s)).catch(() => {})
   }
 })
 
@@ -356,12 +404,12 @@ chrome.tabGroups?.onUpdated.addListener(async (g) => {
 chrome.tabs.onCreated.addListener(async (tab) => {
   if (tab.openerTabId === undefined || tab.id === undefined) return
   await load()
-  const opener = await chrome.tabs.get(tab.openerTabId).catch(() => null)
+  const opener = await api.tabs.get(tab.openerTabId).catch(() => null)
   if (!opener) return
   const s = [...sessions.values()].find((x) => ownsTab(x, opener))
   if (!s || ownsTab(s, tab)) return
   if (!listed(s)) {
-    const cur = await chrome.tabs.get(tab.id).catch(() => null)
+    const cur = await api.tabs.get(tab.id).catch(() => null)
     if (!cur || cur.groupId === s.groupId) return
   }
   await joinGroup(s, tab.id).catch(() => {})
@@ -373,7 +421,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   for (const s of sessions.values()) {
     if (listed(s) && s.tabIds.includes(tabId)) {
       s.tabIds = s.tabIds.filter((id) => id !== tabId)
-      serial(save).catch(() => {})
+      serial(s, save).catch(() => {})
     }
   }
 })

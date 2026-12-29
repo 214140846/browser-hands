@@ -5,6 +5,8 @@ import { callOnRef, inPage, locateRef } from './frames.js'
 import { getImage, toViewport } from './screenshot.js'
 import { resolveTabId } from './sessions.js'
 import { clearViewport, emulateViewport } from './viewport.js'
+import { checkAbort } from './abort.js'
+import { api } from './limits.js'
 
 // 导入副作用：上传上限钩子（字节），端到端测试会在运行中改写
 globalThis.__jevUpload = { upload: 10485760 }
@@ -161,12 +163,12 @@ function capOutput(text) {
   return `${text.slice(0, MAX_OUTPUT)}\n[thundermcp: output truncated, ${text.length - MAX_OUTPUT} characters omitted]`
 }
 
-export async function javascriptTool(p, s, g) {
+export async function javascriptTool(p, s, g, signal) {
   if (p?.action !== 'javascript_exec') throw badParams('action must be "javascript_exec"')
   if (!p.text || typeof p.text !== 'string') throw badParams('text must be a non-empty script')
   const code = p.text
   const tabId = resolveTabId(p, s)
-  const tab = await chrome.tabs.get(tabId)
+  const tab = await api.tabs.get(tabId)
   if (!tab?.url) throw fail(undefined, `Tab ${tabId} has no readable URL`)
   let scheme = ''
   try {
@@ -181,6 +183,7 @@ export async function javascriptTool(p, s, g) {
   let resp
   try {
     resp = await withDebugger(tabId, async () => {
+      checkAbort(signal) // 挂调试器可能等很久，期间调用已超时就不再执行
       const first = await send(tabId, 'Runtime.evaluate', evalParams(replExpression(code), true), ms)
       if (!isTopLevelReturn(first)) return first
       return send(tabId, 'Runtime.evaluate', evalParams(asyncBodyExpression(code), false), ms)
@@ -228,10 +231,10 @@ export async function resizeWindow(p, signal) {
   if (width <= EMULATE_MAX_W) return { tabId, output: emulationReport(await emulateViewport(tabId, width, height, signal)) }
 
   await clearViewport(tabId)
-  const tab = await chrome.tabs.get(tabId)
+  const tab = await api.tabs.get(tabId)
   if (tab?.windowId === undefined || tab.windowId === null) throw fail(undefined, `Tab ${tabId} has no window`)
-  await chrome.windows.update(tab.windowId, { width, height })
-  const win = await chrome.windows.get(tab.windowId)
+  await api.windows.update(tab.windowId, { width, height })
+  const win = await api.windows.get(tab.windowId)
   const actual = `${win.width}x${win.height}`
   if (Math.abs(win.width - width) > 1) {
     throw fail('resize_not_applied', `The browser window is now ${actual}, not the requested ${width}x${height}: the screen or Chrome limits the window width.`)
@@ -296,7 +299,7 @@ function cleanName(name) {
   return base
 }
 
-export async function fileUpload(p, s, g) {
+export async function fileUpload(p, s, g, signal) {
   const files = Array.isArray(p?.files) ? p.files : []
   if (files.length === 0) {
     if (Array.isArray(p?.paths) && p.paths.length > 0) {
@@ -324,13 +327,14 @@ export async function fileUpload(p, s, g) {
 
   const tabId = resolveTabId(p, s)
   if (g) await g.check('file_upload')
+  checkAbort(signal)
   const res = await callOnRef(tabId, p.ref, 'uploadFiles', [payload])
   return { tabId, output: pageOutcome(res) }
 }
 
 // ---------- uploadImage ----------
 
-export async function uploadImage(p, s, g) {
+export async function uploadImage(p, s, g, signal) {
   if (!p?.imageId) throw badParams('imageId is required')
   const hasRef = !!p.ref
   const hasPoint = p.coordinate !== undefined && p.coordinate !== null
@@ -345,12 +349,14 @@ export async function uploadImage(p, s, g) {
 
   const tabId = resolveTabId(p, s)
   if (g) await g.check('upload_image')
+  checkAbort(signal)
 
   let res
   if (hasRef) {
     res = await callOnRef(tabId, p.ref, 'uploadFiles', [[file]])
     if (res?.errorCode === 'element_unsupported' && res.error) {
       const [x, y] = await locateRef(tabId, p.ref)
+      checkAbort(signal)
       res = await inPage(tabId, 'dropFiles', [x, y, [file], [x, y]], 0)
     }
   } else {

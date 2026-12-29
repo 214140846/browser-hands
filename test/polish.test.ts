@@ -166,7 +166,8 @@ test('设置页：存 profile 名、点击方式；点击方式切到模拟事�
 
 test('空闲 10 秒：插件后台没有新定时器、只有看门狗 alarm、没有 offscreen 页', async () => {
   // 近似「空闲后台接近 0」：数 10 秒内 service worker 新建的 setTimeout / setInterval
-  await Bun.sleep(1500) // 让上一个测试的收尾（指示器、调试器）先落定
+  // 让上一个测试的收尾先落定：指示器、调试器，以及最后一次调用 20 秒后把组名标成 ✅ 的那一次（它的浏览器接口带时限，会起计时器）
+  await Bun.sleep(21500)
   await sw().evaluate(() => {
     const g = globalThis as any
     g.__timers = 0
@@ -182,4 +183,4 @@ test('空闲 10 秒：插件后台没有新定时器、只有看门狗 alarm、�
   expect(timers).toBe(0)
   expect(alarms).toEqual(['watchdog'])
   expect(offscreen).toBe(0)
-}, 30000)
+}, 45000)

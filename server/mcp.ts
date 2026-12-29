@@ -53,6 +53,9 @@ async function tabBlock(c: Ctx, exec?: number): Promise<string> {
   return lines.join('\n')
 }
 
+// 动作已经做完，只是列不出标签：照常返回动作的结果。报成失败会让代理把同一个动作再做一遍
+const tabBlockOrNote = (c: Ctx, exec?: number) => tabBlock(c, exec).catch((e) => `[Tab context] not available: ${msgOf(e)}`)
+
 // ---------- 处理函数 ----------
 const withWebMcpHint = (text: string, hint: unknown) =>
   typeof hint === 'string' && hint ? (text ? `${text}\n\n${hint}` : hint) : text
@@ -457,7 +460,7 @@ async function runOne(name: string, args: any): Promise<Result> {
   return withBrowser(name, args, async (c, info) => {
     const out = await def.run(c, args)
     let text = out.text
-    if (out.tabs) text += `${text ? '\n\n' : ''}${await tabBlock(c, out.tabs.exec)}`
+    if (out.tabs) text += `${text ? '\n\n' : ''}${await (text ? tabBlockOrNote : tabBlock)(c, out.tabs.exec)}`
     const warn = [versionWarning(info), name === 'tabs_context_mcp' ? staleExtensionHint(info) : ''].filter(Boolean).join('\n\n')
     const body = polish(text, noTrunc) + (warn ? `\n\n${sanitizeText(warn)}` : '')
     const pieces: Piece[] = [T(body)]
@@ -467,6 +470,8 @@ async function runOne(name: string, args: any): Promise<Result> {
 }
 
 // ---------- browser_batch ----------
+// 等不到结果的几种报错：动作可能已经生效
+const UNSURE = /^(no_reply|browser_gone|call_timeout|browser_timeout|cdp_timeout|page_loading):/
 const ALIAS: Record<string, string> = { tabs_context: 'tabs_context_mcp', tabs_create: 'tabs_create_mcp', tabs_close: 'tabs_close_mcp' }
 const batchable = (n: string) => (ALIAS[n] ?? n) in DEFS && DEFS[ALIAS[n] ?? n].batch === true
 const itemSchemas = new Map<string, z.ZodObject<any>>()
@@ -483,6 +488,7 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
     await plug(c, 'batch_begin', {})
     const pieces: Piece[] = []
     let failed = false
+    let silent = false // 插件整个不回话：后面再问它也只是多等一遍
     try {
       for (let i = 0; i < actions.length; i++) {
         const { name, input } = actions[i]
@@ -495,22 +501,25 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
           if (out.image) pieces.push({ type: 'image', ...out.image })
         } catch (e) {
           failed = true
+          silent = /^(no_reply|browser_gone):/.test(msgOf(e))
           const rest = actions.length - i - 1
           // 弹窗打断的那一项多半已经生效（正是它弹出了弹窗），不能叫代理从它重来；它自己做没做，错误正文里写明
-          const next = msgOf(e).startsWith('dialog_') ? 'deal with the dialog first, then send only the actions that were not executed.' : 'continue from the failed one instead of re-running the whole batch.'
+          // 超时的那一项也说不准做没做，同样不能叫代理直接重来
+          const next = msgOf(e).startsWith('dialog_')
+            ? 'deal with the dialog first, then send only the actions that were not executed.'
+            : UNSURE.test(msgOf(e))
+              ? 'read the page to see whether the failed action took effect, then send only the actions that are still needed.'
+              : 'continue from the failed one instead of re-running the whole batch.'
           const before = i > 0 ? ` Everything before the failed action took effect; ${next}` : ''
           pieces.push(T(polish(`${real} failed: ${msgOf(e)}\nNot executed: ${rest} remaining action(s) after the failure.${before}`, false)))
           break
         }
       }
     } finally {
-      await plug(c, 'batch_end', {}).catch(() => {})
+      const ended = plug(c, 'batch_end', {}).catch(() => {})
+      if (!silent) await ended
     }
-    try {
-      pieces.push(T(polish(await tabBlock(c), false)))
-    } catch (e) {
-      if (!failed) throw e
-    }
+    if (!silent) pieces.push(T(polish(await tabBlockOrNote(c), false)))
     const warn = versionWarning(info)
     if (warn) pieces.push(T(sanitizeText(warn)))
     return { pieces, isError: failed }

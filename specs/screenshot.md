@@ -7,9 +7,9 @@
 | 导出 | 参数 | 返回 |
 |---|---|---|
 | `targetSize` | `w: number, h: number`（正整数像素） | `[number, number]`，正整数 |
-| `beginBatch` | — | `void` |
-| `endBatch` | — | `void` |
-| `setContext` | `tabId: number, ctx: Ctx` | `void` |
+| `beginBatch` | `sessionId = ''` | `void` |
+| `endBatch` | `sessionId = ''` | `void` |
+| `setContext` | `tabId: number, ctx: Ctx, sessionId = ''` | `void` |
 | `getContext` | `tabId: number` | `Ctx \| undefined` |
 | `toViewport` | `tabId: number, point: [number, number], action: string` | `[number, number]`，失败抛错 |
 | `cacheImage` | `session: string, base64: string, format: 'png' \| 'jpeg'` | `string`（图片 id） |
@@ -63,12 +63,13 @@
 |---|---|
 | `setContext` 后 `getContext` 同一标签 | 得到同样四个字段 |
 | 从未设置 / 标签已关闭 | `undefined` |
-| 批次进行中（`beginBatch` 之后、`endBatch` 之前）`setContext` | 暂存，`getContext` 仍返回批前的值 |
-| `endBatch` | 暂存的全部生效；没有批次时无副作用 |
+| 某会话批次进行中（`beginBatch` 之后、`endBatch` 之前），同一会话 `setContext` | 暂存，`getContext` 仍返回批前的值 |
+| `endBatch` | 该会话暂存的全部生效；它没有批次时无副作用 |
 | 批次进行中再 `beginBatch` | 不清掉已暂存的内容 |
-| 任一会话关闭 | 视同 `endBatch`（防止批次因会话断开一直挂着） |
+| 会话关闭 | 对该会话视同 `endBatch`（防止批次因会话断开一直挂着） |
+| 别的会话在批次中 | 互不影响：一个会话的批次卡住没结束，不会让其他会话的坐标一直停在旧截图上 |
 
-批次的意义：一组连续动作里中途截的图不改变坐标系，组内坐标统一以组开始前最后一张截图为准。批次是全局一个，不分标签。
+批次的意义：一组连续动作里中途截的图不改变坐标系，组内坐标统一以组开始前最后一张截图为准。批次按会话分开，不分标签。
 
 ## 4. 坐标换算（toViewport）
 

@@ -137,10 +137,22 @@ describe('坐标上下文与批次', () => {
   })
   test('会话关闭会结束未结束的批次', async () => {
     const t = freshTab()
-    beginBatch()
-    setContext(t, C)
+    beginBatch('whatever')
+    setContext(t, C, 'whatever')
     for (const h of sessionClosedHooks) await h([], 'whatever')
     expect(getContext(t)).toEqual(C)
+  })
+  test('批次按会话分开：一个会话的批次没结束，不影响别的会话更新坐标', () => {
+    const [a, b] = [freshTab(), freshTab()]
+    beginBatch('A') // A 卡在批次里，一直没 endBatch
+    setContext(b, C, 'B')
+    expect(getContext(b)).toEqual(C)
+    setContext(a, C, 'A')
+    expect(getContext(a)).toBeUndefined()
+    endBatch('B') // 别的会话结束批次，不会提前放出 A 的暂存
+    expect(getContext(a)).toBeUndefined()
+    endBatch('A')
+    expect(getContext(a)).toEqual(C)
   })
 })
 
