@@ -8,7 +8,7 @@ const { api, API_LIMIT_MS, callLimitMs, createTab, getTab, limited, makeTrail, S
 const caught = (p: Promise<unknown>) => p.then(() => { throw new Error('expected rejection') }, (e) => e)
 
 test('导出面', () => {
-  expect(Object.keys(mod).sort()).toEqual(['API_LIMIT_MS', 'SERVER_GRACE_MS', 'api', 'callLimitMs', 'createTab', 'getTab', 'limited', 'makeTrail'])
+  expect(Object.keys(mod).sort()).toEqual(['API_LIMIT_MS', 'SERVER_GRACE_MS', 'api', 'callLimitMs', 'createTab', 'createWindow', 'getTab', 'limited', 'makeTrail'])
   expect([API_LIMIT_MS, SERVER_GRACE_MS]).toEqual([10000, 5000])
 })
 

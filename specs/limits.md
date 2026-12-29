@@ -28,6 +28,7 @@ server 也导入本文件，两边用同一张表。导入时不碰 `chrome`。
 | `api` | 代理对象 | `api.tabs.get(id)` 等于带上限的 `chrome.tabs.get(id)` |
 | `getTab` | `(id: number) => Promise<Tab \| null>` | 读标签：不存在返回 `null`，没回话抛 `browser_timeout` |
 | `createTab` | `(props) => Promise<Tab>` | 开标签；迟到开出来的立刻关掉 |
+| `createWindow` | `(props) => Promise<Window>` | 开窗口；迟到开出来的立刻关掉 |
 | `makeTrail` | `() => Trail` | 记下一次调用走到哪了 |
 
 ## 2. `callLimitMs`

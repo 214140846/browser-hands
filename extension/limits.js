@@ -72,6 +72,15 @@ export function createTab(props) {
   })
 }
 
+/** 开窗口。同 createTab：迟到开出来的立刻关掉 */
+export function createWindow(props) {
+  const job = Promise.resolve(chrome.windows.create(props))
+  return limited('chrome.windows.create', () => job).catch((e) => {
+    if (e?.code === 'browser_timeout') job.then((w) => chrome.windows.remove(w.id)).catch(() => {})
+    throw e
+  })
+}
+
 // ---------- 一次调用走到哪了 ----------
 const INPUT_NOTE = {
   none: 'No input was sent, and none will be sent later.',

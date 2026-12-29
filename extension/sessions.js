@@ -3,7 +3,7 @@
 // 整个浏览器都走清单模式的判据只有两条，都不靠猜：没有 chrome.tabGroups；或 host 报告拉起它的是 Arc（Arc 有这个接口，但 chrome.tabs.group 永不返回）。
 // 另外 Dia 上单个会话可能中途转成清单模式，见 groupInto。
 import { browserKind } from './browser.js'
-import { api, createTab, getTab, limited } from './limits.js'
+import { api, createTab, createWindow, getTab, limited } from './limits.js'
 
 const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']
 const IDLE_MS = 20000
@@ -142,7 +142,7 @@ async function groupInto(s, arg) {
 async function openMain(s, newWindow) {
   let t
   if (newWindow) {
-    const w = await api.windows.create({ url: 'about:blank', focused: false })
+    const w = await createWindow({ url: 'about:blank', focused: false })
     t = w.tabs?.[0] ?? (await api.tabs.query({ windowId: w.id }))[0]
     s.ownWindowId = w.id
   } else t = await createTab({ windowId: await pickWindow(), active: false, url: 'about:blank' })

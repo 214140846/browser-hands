@@ -157,3 +157,14 @@ test('会话结束之后才来入组的标签：关掉，不另建一个没人�
   expect(tabs.has(late.id)).toBe(false)
   expect(groups.size).toBe(n)
 }, 14000)
+test('开新窗口迟到：放弃等待之后才开出来的，立刻关掉', async () => {
+  let open = (_w: any) => {}
+  const closed: number[] = []
+  chrome.windows.create = () => new Promise((r) => (open = r))
+  chrome.windows.remove = async (id: number) => void closed.push(id)
+  const code = await beginCall('A', { newWindow: true }).then(() => 'ok', (e: any) => e.code)
+  expect(code).toBe('browser_timeout')
+  open({ id: 77, tabs: [{ id: 770, windowId: 77 }] })
+  await Bun.sleep(20)
+  expect(closed).toEqual([77])
+}, 14000)
