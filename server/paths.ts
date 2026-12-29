@@ -17,7 +17,9 @@ export const nativeHostDirs: Record<string, string> = {
   // Arc 不读自己的 Arc/User Data 目录：它编译时沿用了 Chrome 的路径，native host 清单只认 Chrome 这个目录
   // （ArcCore 里写死的是 Google/Chrome；1Password、Codex 的 Arc 支持也装在这里）。和 chrome 共用一份清单。
   arc: join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts'),
+  // Dia 和 Arc 同一套内核（ArcCore），也从 Chrome 的目录读清单（2026-12 在 Dia 1.63 上实测连上）
+  dia: join(homedir(), 'Library/Application Support/Google/Chrome/NativeMessagingHosts'),
 }
 
 // 借用别家目录的浏览器 → 目录的主人。卸载它时不删清单：那份文件主人也在用，删了主人会断连。
-export const borrowedHostDir: Record<string, string> = { arc: 'chrome' }
+export const borrowedHostDir: Record<string, string> = { arc: 'chrome', dia: 'chrome' }

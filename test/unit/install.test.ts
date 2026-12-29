@@ -1,4 +1,4 @@
-// 安装器的卸载：Arc 借用 Chrome 的清单目录，卸载 Arc 不能删掉 Chrome 也在用的那份清单
+// 安装器的卸载：Arc、Dia 借用 Chrome 的清单目录，卸载它们不能删掉 Chrome 也在用的那份清单
 // 目录全部换成临时目录（Bun 的 homedir() 不看运行时改的 HOME，不能靠改 HOME 隔离）
 import { afterAll, describe, expect, mock, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,7 +10,7 @@ const chromeDir = join(tmp, 'Google/Chrome/NativeMessagingHosts')
 const real = await import('../../server/paths.ts')
 mock.module('../../server/paths.ts', () => ({
   ...real,
-  nativeHostDirs: { chrome: chromeDir, arc: chromeDir },
+  nativeHostDirs: { chrome: chromeDir, arc: chromeDir, dia: chromeDir },
 }))
 const { main } = await import('../../server/install.ts')
 const manifest = join(chromeDir, `${real.HOST_NAME}.json`)
@@ -21,11 +21,18 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true })
 })
 
+describe('借用 Chrome 清单目录的浏览器', () => {
+  test.each(['arc', 'dia'])('%s：清单目录和 chrome 相同，主人是 chrome', (browser) => {
+    expect(real.nativeHostDirs[browser]).toBe(real.nativeHostDirs.chrome)
+    expect(real.borrowedHostDir[browser]).toBe('chrome')
+  })
+})
+
 describe('install --uninstall', () => {
-  test('--browser arc 保留和 Chrome 共用的清单', () => {
+  test.each(['arc', 'dia'])('--browser %s 保留和 Chrome 共用的清单', (browser) => {
     mkdirSync(chromeDir, { recursive: true })
     writeFileSync(manifest, '{}')
-    main(['--browser', 'arc', '--uninstall'])
+    main(['--browser', browser, '--uninstall'])
     expect(existsSync(manifest)).toBe(true)
   })
   test('--browser chrome 删掉清单', () => {

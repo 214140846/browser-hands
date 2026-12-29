@@ -334,8 +334,8 @@ describe('Arc：调试协议不缩放，插件后台缩', () => {
     expect(encoded.at(-1)).toMatchObject({ type: 'image/png', width: r.width, height: r.height })
   })
 
-  test('Chrome 上同样的截图仍由调试协议直接缩放', async () => {
-    browser = 'chrome'
+  test.each(['chrome', 'dia'])('%s 上同样的截图仍由调试协议直接缩放', async (kind) => {
+    browser = kind
     await screenshot(freshTab(), 0.5)
     expect(fake.shots()[0].params.clip.scale).toBeLessThan(1)
     expect(encoded).toHaveLength(0)

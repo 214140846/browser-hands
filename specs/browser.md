@@ -27,6 +27,6 @@
 | service worker 重启后（内存清空、`storage.session` 还在） | `browserKind()` 读回之前存的值 |
 | 读存储期间又 `setBrowser` | 以 `setBrowser` 的值为准，不被存储里的旧值覆盖 |
 
-取值目前有 `'arc'`、`'chrome'`、`'chrome-for-testing'`、`'chromium'`、`'unknown'`，本模块不校验，原样保存。
+取值目前有 `'arc'`、`'dia'`、`'chrome'`、`'chrome-for-testing'`、`'chromium'`、`'unknown'`，本模块不校验，原样保存。
 
 为什么要等：`host_info` 到之前，`browserKind()` 若直接返回 `'unknown'`，Arc 上先到的 `tabs_context_mcp` 会走标签组路径，`chrome.tabs.group()` 永不返回，所有工具卡死（见 `specs/sessions.md`）。Chrome 的 host 一启动就发 `host_info`，正常情况下等待几乎为 0。

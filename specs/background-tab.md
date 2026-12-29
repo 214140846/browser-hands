@@ -147,8 +147,11 @@
 | 标签所在窗口已最小化，注入成功 | 返回凭据（非 null 对象） |
 | 窗口未最小化（含 `normal`、有无焦点都一样） | `null`，不注入 |
 | 窗口未最小化，但 `browserKind()` 为 `'arc'`（Arc 在后台标签里点 `target=_blank` 链接不会开任何东西），注入成功 | 返回凭据 |
+| 窗口未最小化，但 `browserKind()` 为 `'dia'`，注入成功 | 返回凭据 |
 | 标签没有 `windowId`、读不到标签或窗口 | `null`，不注入 |
 | 注入失败 | `null` |
+
+Dia 为什么也拦：窗口正显示别的 profile 时，新标签的 `openerTabId` 是用户正在看的标签，不是被点的那个，会话认领不到，还会变成那个 profile 的当前标签（2026-12 在 Dia 1.63 上实测）。扩展查不到窗口在显示哪个 profile，所以不分情况一律拦。守卫不处理 `window.open`（6.2），Dia 上没显示的 profile 里 `window.open` 弹出的标签仍然认领不到。
 
 注入：`chrome.scripting.executeScript`，`target` 只给 `tabId`（只注入顶层文档），`injectImmediately: true`（点击马上就要发生，不能等页面空闲）。
 
@@ -239,7 +242,7 @@
 
 | 原标签的组 | 处理 | 计入结果？ |
 |---|---|---|
-| 任意，且 `session` 处于清单模式（`tracksTabIds(session)` 为真，即 Arc 等不能用标签组的浏览器） | `joinGroup(session, 新标签 id)`，不调 `chrome.tabs.group` | 成功是，失败否 |
+| 任意，且 `session` 处于清单模式（`tracksTabIds(session)` 为真，见 `specs/sessions.md` 第 1 节） | `joinGroup(session, 新标签 id)`，不调 `chrome.tabs.group` | 成功是，失败否 |
 | 不在组里（`TAB_GROUP_ID_NONE` 或缺省） | 不入组 | 是 |
 | 在组里，且 `session.groupId` 等于它 | `joinGroup(session, 新标签 id)` | 成功是，失败否 |
 | 在组里，`session` 缺省或组不同 | `chrome.tabs.group`，`groupId` 为原组，`tabIds` 为新标签 id（单个 id 或单元素数组均可） | 成功是，失败否 |

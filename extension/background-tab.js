@@ -205,13 +205,19 @@ const inject = (tabId, func) =>
 
 // ---------- 点击拦截：扩展侧 ----------
 
+// 点链接开新标签不可靠的浏览器，一律拦截代开：
+// Arc 在后台标签里点 target=_blank 链接什么都不开（2026-11 实测）；
+// Dia 窗口正显示别的 space（profile）时，新标签会记到用户正在看的那个标签名下（openerTabId 不对），会话认领不到，
+// 还会变成那个 space 的当前标签（2026-12 实测）。插件查不到窗口在显示哪个 space，所以不分情况
+const ALWAYS_INTERCEPT = new Set(['arc', 'dia'])
+
 export async function beginClickInterception(tabId) {
   try {
     const tab = await chrome.tabs.get(tabId)
     if (tab.windowId === undefined || tab.windowId === null) return null
     const win = await chrome.windows.get(tab.windowId)
-    // Chrome 只有最小化窗口会丢掉这类点击开出的新标签；Arc 在后台标签里点 target=_blank 链接什么都不开（2026-11 实测），所以一律拦截代开
-    if (win.state !== 'minimized' && (await browserKind()) !== 'arc') return null
+    // Chrome 只有最小化窗口会丢掉这类点击开出的新标签
+    if (win.state !== 'minimized' && !ALWAYS_INTERCEPT.has(await browserKind())) return null
     await inject(tabId, armGuard)
     // 凭据：begin 当时原标签的快照，finish 时不再重读
     return { tabId, windowId: tab.windowId, index: tab.index, groupId: tab.groupId }
@@ -255,7 +261,7 @@ export async function finishClickInterception(token, session) {
       if (!tab) tab = await soft(() => chrome.tabs.create({ url, active: false }))
       if (!tab || typeof tab.id !== 'number' || tab.windowId !== token.windowId) continue
       if (session && tracksTabIds(session)) {
-        // 清单模式（Arc）：没有组，直接记进本会话
+        // 清单模式：没有组，直接记进本会话
         if (!(await soft(async () => (await joinGroup(session, tab.id), true)))) continue
       } else if (inGroup) {
         const ok =
