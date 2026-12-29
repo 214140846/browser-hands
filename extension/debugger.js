@@ -224,6 +224,12 @@ export async function detach(tabId) {
   })
 }
 
+/** 没有任务在用、也没被 hold 时立即断开，不等空闲计时 */
+export async function detachIfFree(tabId) {
+  const c = card(tabId)
+  if (c.live && c.users === 0 && !c.held) await detach(tabId)
+}
+
 const looksDetached = (msg) => /debugger is not attached|detached while handling command/i.test(msg || '')
 
 export async function send(tabId, method, params, ms = CMD_LIMIT_MS) {

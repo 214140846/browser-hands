@@ -2,6 +2,7 @@
 import { send } from './debugger.js'
 import { KEYS, MAC_COMMANDS } from './keys.js'
 import { checkAbort } from './abort.js'
+import { withTimeout } from './errors.js'
 import { domClick, domHover, domWheel, domText, domKey } from './dom-input.js'
 
 // ---------- 设置项：点击方式 ----------
@@ -84,21 +85,60 @@ export function isZoomChord(chord) {
 // ---------- 鼠标 ----------
 const BUTTON_MASK = { left: 1, right: 2, middle: 4 }
 
-const mouseEvent = (tabId, type, x, y, extra = {}) =>
-  send(tabId, 'Input.dispatchMouseEvent', { type, x: Math.round(x), y: Math.round(y), modifiers: 0, ...extra })
+const MOUSE = 'Input.dispatchMouseEvent'
 
-export function click(tabId, x, y, button = 'left', count = 1, modifiers = 0, before) {
+const mouseEvent = (tabId, type, x, y, extra = {}) =>
+  send(tabId, MOUSE, { type, x: Math.round(x), y: Math.round(y), modifiers: 0, ...extra })
+
+const PRESS_LIMIT_MS = 30000 // 按下期间单条鼠标命令的上限
+const UNBLOCK_MS = 600000 // 命令被弹窗挡住时，最多再等这么久才松开（弹窗可能很久才有人应答）
+
+const releasing = new Map() // tabId → 还在后台做的松开；下一次按下要等它，否则会被它提前松开
+const mouseTimeout = () => Object.assign(new Error(`${MOUSE} got no response within ${PRESS_LIMIT_MS} ms`), { code: 'cdp_timeout' })
+
+// 按下 → during(move) → 在 end 处松开。按下之后被中止（用户 Stop、页面弹窗）或出错，都放弃这次按下：目标元素不能收到 mouseup / click
+async function pressed(tabId, start, end, { button, modifiers = 0, clickCount = 1 }, signal, during) {
+  const extra = { modifiers, button, clickCount }
+  let last // 最近一条命令，超时后仍在等 Chrome 执行完
+  const held = (type, [x, y]) => {
+    last = send(tabId, MOUSE, { type, x: Math.round(x), y: Math.round(y), ...extra, buttons: BUTTON_MASK[button] ?? 0 }, UNBLOCK_MS)
+    return withTimeout(last, PRESS_LIMIT_MS, mouseTimeout)
+  }
+  // 在按下处发一次「没有按键」的移动（元素不再是按下状态，也解除指针捕获），再在视口外松开。
+  // 弹窗开着时发出的松开会被 Chrome 丢掉，所以先等上一条命令执行完。
+  const letGo = async () => {
+    await last.catch(() => {})
+    await mouseEvent(tabId, 'mouseMoved', ...start, { buttons: 0 })
+    await mouseEvent(tabId, 'mouseReleased', -1, -1, { button, buttons: 0, clickCount: 1 })
+  }
+  if (releasing.has(tabId)) await withTimeout(releasing.get(tabId), PRESS_LIMIT_MS, mouseTimeout)
+  checkAbort(signal)
+  try {
+    await held('mousePressed', start)
+    await during?.((point) => held('mouseMoved', point))
+    checkAbort(signal)
+  } catch (err) {
+    const released = letGo().catch(() => {}).then(() => { // 松开失败不盖过原来的错误
+      if (releasing.get(tabId) === released) releasing.delete(tabId)
+    })
+    releasing.set(tabId, released)
+    if (signal?.aborted) await released // 没中止就不等：页面卡死时不能拖住报错
+    throw err
+  }
+  await mouseEvent(tabId, 'mouseReleased', ...end, { ...extra, buttons: 0 })
+}
+
+export function click(tabId, x, y, button = 'left', count = 1, modifiers = 0, before, signal) {
   const mods = Math.trunc(modifiers) || 0
   return route(
     async () => {
       await mouseEvent(tabId, 'mouseMoved', x, y, { modifiers: mods, buttons: 0 })
       for (let i = 1; i <= count; i++) {
         if (before) await before()
-        await mouseEvent(tabId, 'mousePressed', x, y, { modifiers: mods, button, buttons: BUTTON_MASK[button] ?? 0, clickCount: i })
-        await mouseEvent(tabId, 'mouseReleased', x, y, { modifiers: mods, button, buttons: 0, clickCount: i })
+        await pressed(tabId, [x, y], [x, y], { button, modifiers: mods, clickCount: i }, signal)
       }
     },
-    () => domClick(tabId, x, y, button, count, before),
+    () => domClick(tabId, x, y, button, count, before, signal),
   )
 }
 
@@ -119,22 +159,12 @@ export async function drag(tabId, from, to, signal) {
   const [x0, y0] = from
   const [x1, y1] = to
   const steps = Math.min(24, Math.max(2, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 20)))
-  await mouseEvent(tabId, 'mousePressed', x0, y0, { button: 'left', buttons: 1, clickCount: 1 })
-  let at = [x0, y0]
-  try {
+  await pressed(tabId, from, to, { button: 'left' }, signal, async (move) => {
     for (let i = 1; i <= steps; i++) {
       checkAbort(signal)
-      at = [x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps]
-      await mouseEvent(tabId, 'mouseMoved', at[0], at[1], { button: 'left', buttons: 1 })
+      await move([x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps])
     }
-  } catch (err) {
-    if (err?.code === 'stopped') {
-      // 松开左键再报中止；松开失败不盖过中止
-      await mouseEvent(tabId, 'mouseReleased', at[0], at[1], { button: 'left', buttons: 0, clickCount: 1 }).catch(() => {})
-    }
-    throw err
-  }
-  await mouseEvent(tabId, 'mouseReleased', x1, y1, { button: 'left', buttons: 0, clickCount: 1 })
+  })
 }
 
 // ---------- 键盘 ----------

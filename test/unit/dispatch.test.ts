@@ -51,6 +51,102 @@ describe('导出面', () => {
   })
 })
 
+// ---------- 网页弹窗 ----------
+describe('网页弹窗', () => {
+  const PAGE = ['read_page', 'get_page_text', 'form_input', 'computer', 'javascript_tool', 'file_upload', 'upload_image', 'webmcp_list', 'webmcp_call', 'navigate', 'jev_observe', 'gif_creator', 'read_console_messages', 'read_network_requests', 'resize_window', 'set_viewport']
+  const blocked = () => Object.assign(new Error('dialog text'), { code: 'dialog_blocking' })
+
+  test.each(PAGE)('%s：弹窗开着时被拦下，方法不执行，弹窗错误原样透传', async (m) => {
+    const err = blocked()
+    f.over.stopOnDialog = async () => { throw err }
+    expect(await caught(H(m, { tabId: 101, action: 'left_click', coordinate: [1, 2], ref: 'ref_1', value: 'v' }))).toBe(err)
+    expect(first('stopOnDialog').args[0]).toBe(101)
+    for (const n of ['startGuard', 'input.click', 'callOnRef', 'navigate', 'withViewport']) expect(f.named(n)).toHaveLength(0)
+    expect(f.state.calls[0].doneCount).toBe(1)
+  })
+  test.each(['answer_dialog', 'tabs_context_mcp', 'tabs_create_mcp', 'tabs_close_mcp', 'batch_begin', 'batch_end', 'upload_stash', 'jev_task_release'])('%s：不受弹窗阻拦', async (m) => {
+    f.over.stopOnDialog = async () => { throw blocked() }
+    await H(m, { tabId: 101 })
+    expect(f.named('stopOnDialog')).toHaveLength(0)
+  })
+  test('jev_task_guard 不受弹窗影响：弹窗不能结束整个任务', async () => {
+    const p = H('jev_task_guard', { taskId: 'dlg' })
+    await tick()
+    expect(f.named('stopOnDialog')).toHaveLength(0)
+    await H('jev_task_release', { taskId: 'dlg' })
+    expect(await p).toEqual({ released: true })
+  })
+  test('只有自己不挂调试器、又会改动页面的工具要代为挂上', async () => {
+    const attached: string[] = []
+    for (const m of PAGE) {
+      f.reset()
+      f.over.stopOnDialog = async (_t: number, _run: any, o: any) => {
+        if (o.attach) attached.push(m)
+        throw blocked()
+      }
+      await caught(H(m, { tabId: 101 }))
+    }
+    expect(attached.sort()).toEqual(['file_upload', 'form_input', 'upload_image', 'webmcp_call'])
+  })
+  // 替身照 dialogs.js 的约定：弹窗一出现就中止本次调用并报错，动作本身要等弹窗关掉才继续
+  const dialogDuring = (label: string, late?: Error) => {
+    const gate = deferred()
+    const appeared = deferred()
+    let job!: Promise<unknown>
+    f.over[label] = async () => {
+      appeared.resolve(undefined)
+      await gate.promise
+      if (late) throw late
+    }
+    f.over.stopOnDialog = async (_t: number, run: any, { abort }: any) => {
+      job = run()
+      job.catch(() => {})
+      await appeared.promise
+      abort()
+      throw Object.assign(new Error('dialog text'), { code: 'dialog_opened' })
+    }
+    // 弹窗被应答：卡住的那一步返回，看后面还会不会继续发输入
+    return async () => {
+      gate.resolve(undefined)
+      await job.catch(() => {})
+    }
+  }
+  test('连按多次键，第一次就弹窗：应答之后不再按剩下的键', async () => {
+    const answered = dialogDuring('input.key')
+    expect((await caught(H('computer', { action: 'key', text: 'Enter', repeat: 5 }))).code).toBe('dialog_opened')
+    await answered()
+    expect(f.named('input.key')).toHaveLength(1)
+  })
+  test('滚动时弹窗，滚轮命令随后失败：不补滚', async () => {
+    const answered = dialogDuring('input.wheel', new Error('late'))
+    expect((await caught(H('computer', { action: 'scroll', coordinate: [1, 2], scroll_direction: 'down' }))).code).toBe('dialog_opened')
+    await answered()
+    expect(f.named('inPage').filter((e) => e.args[1] === 'scrollFallback')).toHaveLength(0)
+  })
+  test('被弹窗打断不等于用户点了 Stop：会话还能继续调用', async () => {
+    const answered = dialogDuring('input.key')
+    await caught(H('computer', { action: 'key', text: 'Enter' }))
+    await answered()
+    delete f.over.stopOnDialog
+    expect((await H('answer_dialog', { dialogId: 'a1', accept: false })).output).toBe('answered')
+    expect((await H('navigate', { url: 'a' })).output).toBe('went')
+  })
+  test('answer_dialog：参数原样交给弹窗模块，不替代理补 accept；标签要先准入', async () => {
+    const r = await H('answer_dialog', { tabId: 101, dialogId: 'a1' })
+    expect(r).toEqual({ tabId: 101, output: 'answered' })
+    expect(first('answerDialog').args).toEqual([101, { tabId: 101, dialogId: 'a1' }])
+    expect((await caught(H('answer_dialog', { tabId: 555, dialogId: 'a1', accept: true }))).code).toBe('tab_outside_group')
+    expect(f.named('answerDialog')).toHaveLength(1)
+  })
+  test('tabs_context_mcp：开着弹窗的标签带 dialog，其余没有这个字段', async () => {
+    f.state.tabs = [{ id: 100, title: 'a', url: 'u' }, { id: 101, title: 'b', url: 'v' }]
+    f.over.openDialogText = (t: number) => (t === 101 ? 'Type: confirm' : undefined)
+    const { availableTabs } = await H('tabs_context_mcp')
+    expect('dialog' in availableTabs[0]).toBe(false)
+    expect(availableTabs[1].dialog).toBe('Type: confirm')
+  })
+})
+
 // ---------- handle：路由与调用生命周期 ----------
 describe('handle：路由', () => {
   test('未知方法：Error，code unknown_method，message 含方法名', async () => {
@@ -137,6 +233,7 @@ describe('handle：指示器与守卫按工具区分', () => {
     ['tabs_create_mcp', false, false],
     ['tabs_close_mcp', false, false],
     ['resize_window', false, false],
+    ['set_viewport', false, false],
     ['read_console_messages', false, false],
     ['read_network_requests', false, false],
     ['upload_stash', false, false],
@@ -537,6 +634,16 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
 // ---------- read_page ----------
 describe('read_page', () => {
   const DEFAULTS = { filter: 'interactive', depth: null, maxChars: 50000, refId: null, compact: false }
+  test('offscreen：各 frame 相加；都没有时结果里没有这个字段', async () => {
+    f.state.frames = [
+      { frameId: 0, result: { pageContent: 'main', offscreen: 3 } },
+      { frameId: 2, result: { pageContent: 'sub', offscreen: 4 } },
+      { frameId: 5, result: { error: 'x', pageContent: '' } },
+    ]
+    expect((await H('read_page')).offscreen).toBe(7)
+    f.state.frames = [{ frameId: 0, result: { pageContent: 'main' } }]
+    expect('offscreen' in (await H('read_page'))).toBe(false)
+  })
   test('缺省选项交给 scanAll；先过守卫', async () => {
     f.state.frames = [{ frameId: 0, result: { pageContent: 'main' } }]
     const r = await H('read_page', {})
@@ -739,6 +846,38 @@ describe('navigate / jev_observe / gif_creator / batch', () => {
   })
 })
 
+describe('视口模拟', () => {
+  test('有目标标签的工具都经 withViewport 执行；其他工具和任务守卫不经过', async () => {
+    for (const m of ['read_page', 'get_page_text', 'javascript_tool', 'navigate']) {
+      f.log.length = 0
+      await H(m, { tabId: 102 }).catch(() => {})
+      expect(f.named('withViewport').map((e) => e.args[0])).toEqual([102])
+    }
+    f.log.length = 0
+    await H('resize_window', { tabId: 102 })
+    void H('jev_task_guard', { taskId: 't', tabId: 102 }).catch(() => {})
+    await tick()
+    expect(f.named('withViewport')).toHaveLength(0)
+  })
+  test('恢复模拟期间被 Stop：工具不再执行', async () => {
+    const gate = deferred<void>()
+    f.over.withViewport = async (_t: number, fn: any) => (await gate.promise, fn())
+    const p = caught(H('javascript_tool', {}))
+    await tick()
+    f.state.calls.at(-1)!.stop()
+    gate.resolve()
+    expect((await p).code).toBe('stopped')
+    await tick()
+    expect(f.named('javascriptTool')).toHaveLength(0)
+  })
+  test('模拟恢复不了：错误透传，工具不执行', async () => {
+    const lost = Object.assign(new Error('lost'), { code: 'viewport_lost' })
+    f.over.withViewport = async () => { throw lost }
+    expect(await caught(H('javascript_tool', {}))).toBe(lost)
+    expect(f.named('javascriptTool')).toHaveLength(0)
+  })
+})
+
 describe('委托工具：结果原样返回', () => {
   const cases: [string, string, boolean][] = [
     ['javascript_tool', 'javascriptTool', true],
@@ -747,6 +886,7 @@ describe('委托工具：结果原样返回', () => {
     ['read_console_messages', 'readConsole', true],
     ['read_network_requests', 'readNetwork', true],
     ['resize_window', 'resizeWindow', false],
+    ['set_viewport', 'resizeWindow', false],
     ['upload_stash', 'uploadStash', false],
   ]
   test.each(cases)('%s → %s', async (method, dep, withSession) => {
@@ -757,6 +897,7 @@ describe('委托工具：结果原样返回', () => {
     const a = first(dep).args
     expect(a[0]).toEqual(p)
     if (withSession) expect(a[1]).toBe(sess())
+    if (dep === 'resizeWindow') expect(a[1]).toBeInstanceOf(AbortSignal)
   })
   test('委托工具的错误原样透传', async () => {
     const boom = Object.assign(new Error('js died'), { code: 'js_timeout' })
@@ -826,6 +967,7 @@ describe('computer：点击', () => {
     expect(first('withBackground').args[0]).toBe(100)
     const c = first('input.click').args
     expect(c.slice(0, 6)).toEqual([100, 20.8, 41.2, button, n, 0])
+    expect(c[7]).toBeInstanceOf(AbortSignal)
     expect(first('finishClickInterception').args).toEqual([{ armedOn: 100 }, sess()])
     expect(r.output).toMatch(/\b10\b/)
     expect(r.output).toMatch(/\b21\b/)
@@ -1080,8 +1222,14 @@ describe('computer：scroll / scroll_to', () => {
   test('scroll_to：要 ref；按 ref 定位（滚进视口）；output 含 ref', async () => {
     await expectBad({ action: 'scroll_to' })
     const r = await C({ action: 'scroll_to', ref: 'f3:ref_1' })
-    expect(first('locateRef').args).toEqual([100, 'f3:ref_1'])
+    expect(first('locateRef').args).toEqual([100, 'f3:ref_1', { scrollOnly: true }])
     expect(r.output).toContain('f3:ref_1')
+  })
+  test.each([['left_click'], ['double_click'], ['right_click'], ['hover']])('%s 的 ref 没有可见区域：原样透传，不发任何鼠标事件', async (action) => {
+    const hidden = Object.assign(new Error('no box'), { code: 'element_not_visible' })
+    f.over.locateRef = async () => { throw hidden }
+    expect(await caught(C({ action, ref: 'ref_1' }))).toBe(hidden)
+    for (const n of ['input.click', 'input.hover', 'pointIndicator']) expect(f.named(n)).toHaveLength(0)
   })
   test('scroll_to 定位失败：原样透传', async () => {
     const nf = Object.assign(new Error('nf'), { code: 'locate_failed' })
@@ -1196,6 +1344,7 @@ describe('webmcp_list / webmcp_call 与页面自动提示', () => {
     expect(r2).toEqual({ tabId: 100, output: '{"ok":true}' })
     expect(first('webmcpCall').args[0]).toEqual({ tabId: 101, name: 'search', arguments: { q: 'hi' } })
     expect(typeof first('webmcpCall').args[2]?.check).toBe('function')
+    expect(first('webmcpCall').args[3]).toBeInstanceOf(AbortSignal)
   })
 
   test('read_page 检测到 WebMCP 工具时附 webmcpHint；探测抛错时静默忽略', async () => {

@@ -56,6 +56,13 @@ function planAction(raw) {
   return { kind: 'url', target }
 }
 
+// 打网址后实际停在别处（跳转、登录页、下载没换页）时的提示；写法不同的同一地址不算
+function elsewhereNote(target, landed) {
+  if (!landed) return ''
+  const shown = redactUrl(landed)
+  return shown === redactUrl(new URL(target).href) ? '' : `[the tab is at ${shown}, not at the requested address]`
+}
+
 const fire = (tabId, plan) =>
   plan.kind === 'back' ? chrome.tabs.goBack(tabId)
     : plan.kind === 'forward' ? chrome.tabs.goForward(tabId)
@@ -139,6 +146,8 @@ async function run(tabId, plan, force, signal) {
     const shownUrl = plan.kind === 'url' ? plan.target : landed
     const head = plan.kind === 'url' ? 'Opened' : plan.kind === 'back' ? 'Went back' : 'Went forward'
     const parts = [shownUrl ? `${head} → ${redactUrl(shownUrl)}` : `${head} in history (address unknown)`]
+    const elsewhere = plan.kind === 'url' ? elsewhereNote(plan.target, landed) : ''
+    if (elsewhere) parts.push(elsewhere)
     if (board.acceptedOnce) parts.push('[left page: unsaved changes discarded]')
     if (!loaded) parts.push('[still loading after 30s]')
     return { output: parts.join(' ') }

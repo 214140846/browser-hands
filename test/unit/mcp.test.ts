@@ -127,9 +127,10 @@ const EXPECT: Record<string, { props: Record<string, any>; required: string[] }>
   },
   find: { props: { query: STR, tabId: NUM }, required: ['query'] },
   form_input: { props: { ref: STR, value: { type: ['string', 'boolean', 'number'] }, tabId: NUM }, required: ['ref', 'value', 'tabId'] },
+  answer_dialog: { props: { tabId: NUM, dialogId: STR, accept: BOOL, promptText: STR }, required: ['tabId', 'dialogId', 'accept'] },
   navigate: { props: { url: STR, tabId: NUM, force: BOOL }, required: ['url', 'tabId'] },
   browser_batch: { props: { actions: { type: 'array', items: { type: 'object', required: ['name', 'input'], props: { name: STR, input: { type: 'object' } } } } }, required: ['actions'] },
-  resize_window: { props: { width: NUM, height: NUM, tabId: NUM }, required: ['width', 'height', 'tabId'] },
+  resize_window: { props: { width: NUM, height: NUM, reset: BOOL, tabId: NUM }, required: ['tabId'] },
   javascript_tool: { props: { action: STR, text: STR, tabId: NUM }, required: ['action', 'text', 'tabId'] },
   read_console_messages: { props: { tabId: NUM, onlyErrors: BOOL, clear: BOOL, pattern: STR, limit: NUM, jsonKeys: { type: 'array', items: STR } }, required: ['tabId'] },
   read_network_requests: { props: { tabId: NUM, urlPattern: STR, clear: BOOL, limit: NUM }, required: ['tabId'] },
@@ -171,9 +172,9 @@ const shape = (s: any): any => {
 }
 
 describe('工具清单与 schema', () => {
-  test('恰好 23 个工具，名字一一对应', () => {
+  test('恰好 24 个工具，名字一一对应', () => {
     expect(tools.map((t) => t.name).sort()).toEqual(Object.keys(EXPECT).sort())
-    expect(tools.length).toBe(23)
+    expect(tools.length).toBe(24)
   })
   test('每个工具的 description 是非空字符串', () => {
     for (const t of tools) {
@@ -206,6 +207,12 @@ describe('工具清单与 schema', () => {
       }
     })
   }
+  test('参数说明写明插件的真实限制：wait 最多 10 秒，换行等于按 Enter，interactive 是默认值且只列屏幕内', () => {
+    const props = (n: string) => tools.find((x) => x.name === n).inputSchema.properties
+    expect(props('computer').duration.description).toContain('at most 10')
+    expect(props('computer').text.description).toContain('real Enter key press')
+    expect(props('read_page').filter.description).toMatch(/interactive \(default\).*current viewport/)
+  })
   test('browser_batch 元素 input 是对象', () => {
     const items = tools.find((x) => x.name === 'browser_batch').inputSchema.properties.actions.items
     expect(items.properties.input.type).toBe('object')
@@ -293,6 +300,28 @@ describe('标签管理', () => {
     expect(text(r)).toContain('11, 12')
     expect(tabJson(text(r))).toBeUndefined()
   })
+  test('answer_dialog 不能放进 browser_batch：应答必须是单独一次调用', async () => {
+    const r = await call('browser_batch', { actions: [{ name: 'answer_dialog', input: { tabId: 1, dialogId: 'a1', accept: true } }] })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^batch_invalid_input/)
+    expect(S.calls).toHaveLength(0)
+  })
+  test('answer_dialog：缺 accept 或 accept 不是布尔 → 拒绝，不发给插件', async () => {
+    await rejected('answer_dialog', { tabId: 1, dialogId: 'a1' })
+    await rejected('answer_dialog', { tabId: 1, dialogId: 'a1', accept: 'true' })
+    await rejected('answer_dialog', { tabId: 1, accept: true })
+  })
+  test('answer_dialog：参数原样转发，结果带插件的 output', async () => {
+    S.replies.set('answer_dialog', { output: 'DLG-DONE', tabId: 1 })
+    const r = await call('answer_dialog', { tabId: 1, dialogId: 'a1', accept: false })
+    expect(S.calls[0]).toMatchObject({ method: 'answer_dialog', params: { tabId: 1, dialogId: 'a1', accept: false } })
+    expect(text(r)).toContain('DLG-DONE')
+  })
+  test('标签块：开着弹窗的标签写明弹窗文字', async () => {
+    S.tabs = [{ tabId: 7, title: 'x', url: 'y', dialog: 'Type: confirm. DLG-TEXT' }]
+    const t = text(await call('tabs_context_mcp'))
+    expect(t.split('\n').some((l) => l.includes('DLG-TEXT') && l.includes('answer_dialog'))).toBe(true)
+  })
   test('标签块里没有标签：提示先调 tabs_create_mcp；有标签时不提示', async () => {
     S.tabs = []
     const r = await call('tabs_context_mcp')
@@ -350,6 +379,10 @@ describe('读页面', () => {
     expect(hasTabBlock(t)).toBe(true)
     expect(t.indexOf('PAGE-TREE')).toBeLessThan(t.indexOf('Alpha page'))
   })
+  test.each([[7, true], [0, false], [undefined, false]])('read_page：offscreen=%p → 是否写明视口外还有多少个', async (offscreen, shown) => {
+    S.replies.set('read_page', { pageContent: 'TREE', viewport: { width: 1, height: 1 }, tabId: 12, offscreen })
+    expect(/\b7\b.*outside the viewport/.test(text(await call('read_page')))).toBe(shown)
+  })
   test('read_page：没给的可选参数不出现，未声明参数不转发', async () => {
     await call('read_page', { bogus: 1 })
     expect(S.calls[0].params).toEqual({})
@@ -371,7 +404,6 @@ describe('带 output 的动作', () => {
     ['form_input', { ref: 'ref_1', value: 'v', tabId: 5 }],
     ['navigate', { url: 'x.test', tabId: 5, force: true }],
     ['javascript_tool', { action: 'javascript_exec', text: '1+1', tabId: 5 }],
-    ['resize_window', { width: 800, height: 600, tabId: 5 }],
     ['read_console_messages', { tabId: 5, onlyErrors: true, pattern: 'x', limit: 3, clear: true, jsonKeys: ['a'] }],
     ['read_network_requests', { tabId: 5, urlPattern: '/api', limit: 3, clear: false }],
     ['upload_image', { imageId: 'img', ref: 'ref_3', tabId: 5, filename: 'a.png' }],
@@ -392,6 +424,22 @@ describe('带 output 的动作', () => {
       expect(r.content.every((c) => c.type === 'text')).toBe(true)
     })
   }
+  test('resize_window：以 set_viewport 发给插件，参数原样，结果 = output + 标签块', async () => {
+    S.replies.set('set_viewport', { output: 'EMULATED', tabId: 4711 })
+    const args = { width: 375, height: 812, tabId: 5 }
+    const r = await call('resize_window', args)
+    expect(S.calls[0]).toMatchObject({ method: 'set_viewport', params: args })
+    expect(text(r)).toContain('EMULATED')
+    expect(hasTabBlock(text(r))).toBe(true)
+  })
+  test('resize_window：旧版插件 → 错误，提示重新加载，不让 agent 改走 CDP，也不发 resize_window', async () => {
+    S.replies.set('set_viewport', new Error('unknown_method: no handler registered for "set_viewport"'))
+    const r = await call('resize_window', { width: 375, height: 812, tabId: 5 })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toMatch(/^unknown_method/)
+    for (const s of ['chrome://extensions', 'Do not switch to a CDP']) expect(text(r)).toContain(s)
+    expect(methods()).not.toContain('resize_window')
+  })
   test('computer 带 base64Image：文字块之后多一个图片块', async () => {
     S.replies.set('computer', { output: 'shot', tabId: 4711, base64Image: 'QUJD', imageFormat: 'png' })
     const r = await call('computer', { action: 'screenshot', tabId: 1 })
@@ -760,8 +808,22 @@ describe('browser_batch', () => {
     // 失败块里写着剩余未执行的项数 2
     const failBlock = texts(r).find((x) => x.includes('element_unsupported'))!
     expect(failBlock).toMatch(/\b2\b/)
+    expect(failBlock).toContain('took effect')
     // 标签块仍在
     expect(hasTabBlock(t)).toBe(true)
+  })
+  test('弹窗打断批处理：立即停下，带回弹窗文字；叫代理先处理弹窗，不叫它从这一项重来', async () => {
+    S.replies.set('computer', new Error('dialog_opened: Text written by the page: "Delete 3 orders?"'))
+    const r = await call('browser_batch', {
+      actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 }), act('form_input', { ref: 'r', value: 'v', tabId: 1 })],
+    })
+    expect(r.isError).toBe(true)
+    expect(methods()).not.toContain('form_input')
+    expect(methods()).not.toContain('answer_dialog')
+    const failBlock = texts(r).find((x) => x.includes('dialog_opened'))!
+    expect(failBlock).toContain('Delete 3 orders?')
+    expect(failBlock).toContain('deal with the dialog first')
+    expect(failBlock).not.toContain('continue from the failed one')
   })
   test('最后一项出错：未执行数为 0', async () => {
     S.replies.set('navigate', new Error('page_loading: busy'))
@@ -769,6 +831,7 @@ describe('browser_batch', () => {
     expect(r.isError).toBe(true)
     const failBlock = texts(r).find((x) => x.includes('page_loading'))!
     expect(failBlock).toMatch(/\b0\b/)
+    expect(failBlock).not.toContain('took effect') // 第一项就失败：前面没有执行过的
   })
   test('批结束后「进行中」复位：随后的独立调用附标签块', async () => {
     await call('browser_batch', { actions: [act('read_page', { tabId: 1 })] })
@@ -993,11 +1056,11 @@ describe('插件版本过旧提醒（tabs_context_mcp）', () => {
     S.pluginVersion = '0.1.2'
     const t = text(await call('tabs_context_mcp', {}))
     expect(t).toContain('0.1.2')
-    expect(t).toContain('0.2.5')
+    expect(t).toContain('0.2.6')
     expect(t).toContain('chrome://extensions')
   })
   test('版本相等、更高、缺失：无提醒；其他工具旧版也不提醒', async () => {
-    for (const v of ['0.2.5', '0.10.0', '1.0.0', undefined]) {
+    for (const v of ['0.2.6', '0.10.0', '1.0.0', undefined]) {
       S.pluginVersion = v
       expect(text(await call('tabs_context_mcp', {}))).not.toContain('chrome://extensions')
     }

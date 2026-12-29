@@ -9,7 +9,7 @@
 | `isMac` | — | `Promise<boolean>` |
 | `modifierMask` | `names: string`（用 `+` 连接的修饰键名） | `number`，0–15 的整数 |
 | `isZoomChord` | `chord: string` | `boolean` |
-| `click` | `tabId: number, x: number, y: number, button?: 'left' \| 'right' \| 'middle', count?: number, modifiers?: number, before?: () => Promise<unknown>` | `Promise<unknown>` |
+| `click` | `tabId: number, x: number, y: number, button?: 'left' \| 'right' \| 'middle', count?: number, modifiers?: number, before?: () => Promise<unknown>, signal?: AbortSignal` | `Promise<unknown>` |
 | `hover` | `tabId: number, x: number, y: number` | `Promise<unknown>` |
 | `wheel` | `tabId: number, x: number, y: number, deltaX: number, deltaY: number` | `Promise<unknown>` |
 | `drag` | `tabId: number, from: [number, number], to: [number, number], signal?: AbortSignal` | `Promise<void>` |
@@ -23,11 +23,12 @@
 
 | 模块 | 导出 | 签名 | 本模块依赖它的什么 |
 |---|---|---|---|
-| `./debugger.js` | `send` | `(tabId: number, method: string, params?: object) => Promise<any>` | 发 CDP 命令；按需自动挂调试器。挂不上时 reject 一个 `code === 'debugger_attach_failed'` 的错误；其他失败 reject 其他错误 |
+| `./debugger.js` | `send` | `(tabId: number, method: string, params?: object, timeoutMs = 30000) => Promise<any>` | 发 CDP 命令；按需自动挂调试器。挂不上时 reject 一个 `code === 'debugger_attach_failed'` 的错误；其他失败 reject 其他错误 |
 | `./keys.js` | `KEYS` | `Record<string, KeyDef>`，键为小写键名 | 按键名查键定义（见下） |
 | `./keys.js` | `MAC_COMMANDS` | `Record<string, string \| string[]>`，键为小写的整串组合键（如 `ctrl+a`） | Mac 上组合键要附带的编辑命令名 |
+| `./errors.js` | `withTimeout` | `(promise, ms, makeError) => Promise` | 按下期间单条命令的 30 秒上限 |
 | `./abort.js` | `checkAbort` | `(signal?: AbortSignal) => void` | 信号已中止时同步抛 `code === 'stopped'` 的 Error，否则什么都不做 |
-| `./dom-input.js` | `domClick` | `(tabId, x, y, button, count, before?) => Promise<unknown>`；内部会先调 `before` | 点击兜底 |
+| `./dom-input.js` | `domClick` | `(tabId, x, y, button, count, before?, signal?) => Promise<unknown>`；内部会先调 `before`；每次按下之后查 `signal`，已中止就抛 `stopped`，不再松开和点击 | 点击兜底 |
 | `./dom-input.js` | `domHover` | `(tabId, x, y) => Promise<unknown>` | 悬停兜底 |
 | `./dom-input.js` | `domWheel` | `(tabId, x, y, deltaX, deltaY) => Promise<unknown>` | 滚轮兜底 |
 | `./dom-input.js` | `domText` | `(tabId, text) => Promise<unknown>` | 输入文字 / 插入文字兜底 |
@@ -88,6 +89,29 @@
 | 抬起 | `button` 为按键名，`buttons` 为 0 |
 | 修饰位 | 每个事件都带调用方给的 `modifiers` |
 | `before` | 每次按下之前各调用一次并等它完成；它失败时错误原样抛出，那次按下不发 |
+| 按下之后 `signal` 中止，或按下命令出错 | 见「放弃按下」；后面的次数不再按 |
+
+### 放弃按下（click 与 drag 共用）
+
+按下可能让页面弹窗（`mousedown` 或输入框失焦）。弹窗会中止信号，而按下命令要等弹窗关掉才返回。此时在原处松开，Chrome 仍会触发目标的 `click`：用户点了 Cancel，付款按钮照样被点。
+
+| 情形 | 要求 |
+|---|---|
+| 事件序列 | 等上一条命令执行完（最多 10 分钟），再依次发：按下处的 `mouseMoved`（`buttons` 0）、(-1, -1) 的 `mouseReleased`（按键名不变，`buttons` 0） |
+| 结果（真 Chromium） | 目标和它的容器收不到 `mouseup` / `click`；元素不停在 `:active`；下一次正常点击有效。覆盖按钮、链接、右键、捕获指针的元素、跨站 iframe |
+| 命令上限 | 按下和按住移动的命令交给 `send` 的上限要远大于 30 秒，否则弹窗开着时就会发出松开。对调用方仍是 30 秒报 `cdp_timeout` |
+| 信号已中止 | 松开发完后抛 `code === 'stopped'`；命令本身出错时抛原错误 |
+| 信号没中止、命令出错（如 30 秒无响应的 `cdp_timeout`） | 立即抛原错误，松开在后台完成 |
+| 松开还没做完时，同一标签又要按下（点击或拖拽） | 先等松开做完再按下，最多 30 秒，超时报 `cdp_timeout`、不按下 |
+| 松开本身失败 | 忽略，不盖过原来的错误 |
+
+为什么是这三步：弹窗开着时发出的松开会被 Chrome 丢掉，所以要等。少了移动，跨站 iframe 里的元素停在按下状态，捕获指针的元素仍会收到 `click`。
+
+不能消除的影响：外层文档根元素（`<html>`）会收到一次 `mouseup` / `click`，监听整个文档「点外面就关闭」的菜单可能因此关闭。
+
+用户点 OK 时也一样：被打断的点击不会补上，调用方要先读页面，需要时再点一次。
+
+挂不上调试器时收不到弹窗事件，信号不会中止，这条规则不起作用。
 
 ### hover
 
@@ -103,7 +127,7 @@
 |---|---|
 | 正常 | 在起点恰好一次左键按下（`buttons` 1）；之后至少一次 `mouseMoved`，每次都按住左键（`buttons` 1），点落在起止连线上（允许 1 像素取整误差），沿方向单调推进，最后一次移动到达终点；最后一个事件是在终点的左键抬起（`buttons` 0）；全程只有一次按下、一次抬起 |
 | 调用时信号已中止 | 抛 `code === 'stopped'`，一个事件都不发 |
-| 按下之后信号中止 | 停止移动，补发一次左键抬起（`buttons` 0，位置不约束），再抛 `code === 'stopped'`；补发抬起本身失败不影响抛出的仍是 `stopped` |
+| 按下之后信号中止 | 停止移动，按「放弃按下」松开，再抛 `code === 'stopped'`。中途和最后一次移动时中止都算；不在半路放下，也不算点击 |
 | 调试器挂不上 | 错误原样抛出，**不**退到页面内模拟 |
 
 中间移动的步数自定（≥ 1）；目的是让依赖拖动过程（`mousemove`）的页面能感知到拖拽。
@@ -186,7 +210,7 @@ Mac 上附带编辑命令的来由：macOS 版 Chrome 收到合成按键时不�
 
 | 调用 | 兜底 | 入参 |
 |---|---|---|
-| `click(t, x, y, button, count, modifiers, before)` | `domClick` | `(t, x, y, button, count, before)`，修饰位丢弃（页面内模拟不支持）；`button` / `count` 缺省同第 1 节 |
+| `click(t, x, y, button, count, modifiers, before, signal)` | `domClick` | `(t, x, y, button, count, before, signal)`，修饰位丢弃（页面内模拟不支持）；`button` / `count` 缺省同第 1 节 |
 | `hover(t, x, y)` | `domHover` | 原样 |
 | `wheel(t, x, y, dx, dy)` | `domWheel` | 原样 |
 | `type(t, text)` / `insertText(t, text)` | `domText` | `(t, text)` |
@@ -202,4 +226,4 @@ Mac 上附带编辑命令的来由：macOS 版 Chrome 收到合成按键时不�
 
 ## 11. 测试不断言的部分（自定）
 
-错误文案（除须含组合键串外）；列出字段以外的鼠标 / 键盘事件字段；拖拽中间步数与中途中止时抬起的位置；`insertText` / 兜底的返回值；非字符串输入的行为。
+错误文案（除须含组合键串外）；列出字段以外的鼠标 / 键盘事件字段；拖拽中间步数；`insertText` / 兜底的返回值；非字符串输入的行为。

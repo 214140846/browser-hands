@@ -3,6 +3,7 @@
 import { resolveTabId } from './sessions.js'
 import { filterValue } from './page-tools.js'
 import { isAttached, withDebugger, send, onDebuggerEvent } from './debugger.js'
+import { checkAbort } from './abort.js'
 import { INJECT_TIMEOUT_MS, pageLoadingError, withTimeout } from './errors.js'
 
 const MAX_OUTPUT = 51200
@@ -359,7 +360,7 @@ export async function webmcpList(params, s, g) {
   return { tabId, output: formatToolList(tools), tools }
 }
 
-export async function webmcpCall(params, s, g) {
+export async function webmcpCall(params, s, g, signal) {
   const rawName = params?.name
   if (typeof rawName !== 'string' || !rawName.trim()) {
     throw badParams('webmcp_call requires a non-empty "name"')
@@ -402,6 +403,8 @@ export async function webmcpCall(params, s, g) {
       throw badParams(`WebMCP tool "${name}" exists in multiple iframes (${fids}); pass "frameId" to disambiguate`)
     }
   }
+
+  checkAbort(signal) // 查找工具要好几次往返，期间可能已被 Stop 或弹窗打断
 
   // L2: CDP execution
   if (target.source === 'cdp') {

@@ -2,7 +2,7 @@
 // 只给 input 单测用，不是共享 fake。键表内容是测试自编的，不代表真实表。
 type Listener = (...a: any[]) => void
 
-export interface Sent { tabId: number; method: string; params: any }
+export interface Sent { tabId: number; method: string; params: any; ms?: number }
 
 export function makeDeps() {
   const state = {
@@ -12,17 +12,19 @@ export function makeDeps() {
     // 返回 Error 则本次 send 以它 reject；返回其他值忽略
     failWith: undefined as undefined | ((c: Sent, n: number) => any),
     onSend: undefined as undefined | ((c: Sent, n: number) => void),
+    delay: undefined as undefined | ((c: Sent) => Promise<unknown> | undefined),
     platformCalls: 0,
     dom: [] as { fn: string; args: any[] }[],
   }
   const listeners: Listener[] = []
 
   const debuggerModule = {
-    send: async (tabId: number, method: string, params?: any) => {
-      const c = { tabId, method, params: structuredClone(params) }
+    send: async (tabId: number, method: string, params?: any, ms?: number) => {
+      const c = { tabId, method, params: structuredClone(params), ms }
       state.sent.push(c)
       const n = state.sent.length
       state.onSend?.(c, n)
+      await state.delay?.(c)
       const err = state.failWith?.(c, n)
       if (err instanceof Error) throw err
       return {}

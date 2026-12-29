@@ -50,9 +50,9 @@ const codeOf = async (p: Promise<unknown>) => {
 }
 
 describe('导出面与导入副作用', () => {
-  test('恰好九个导出', () => {
+  test('恰好十个导出', () => {
     expect(Object.keys(mod).sort()).toEqual(
-      ['attach', 'detach', 'holdDebugger', 'isAttached', 'onDebuggerAttached', 'onDebuggerEvent', 'releaseDebugger', 'send', 'withDebugger'].sort(),
+      ['attach', 'detach', 'detachIfFree', 'holdDebugger', 'isAttached', 'onDebuggerAttached', 'onDebuggerEvent', 'releaseDebugger', 'send', 'withDebugger'].sort(),
     )
   })
   test('全局测试钩子', () => {

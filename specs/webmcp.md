@@ -11,7 +11,7 @@
 | 导出 | 参数 | 返回 |
 |---|---|---|
 | `webmcpList` | `(params: object, s: Session, g?: Guard)` | `Promise<{ tabId: number, output: string, tools: WebMcpTool[] }>` |
-| `webmcpCall` | `(params: object, s: Session, g?: Guard)` | `Promise<{ tabId: number, output: string }>` |
+| `webmcpCall` | `(params: object, s: Session, g?: Guard, signal?: AbortSignal)` | `Promise<{ tabId: number, output: string }>` |
 | `peekTools` | `(tabId: number)` | `Promise<WebMcpSummary[]>`；永不 reject |
 | `formatHint` | `(tools: WebMcpSummary[])` | `string`，同步纯函数 |
 
@@ -83,6 +83,7 @@
 ## 6. 脱敏、截断与守卫
 
 - `webmcpList` / `webmcpCall` 在有 `g`（Guard）时，执行前先调用 `await g.check(...)`；换站错误原样透传。
+- `webmcpCall` 找到工具之后、执行之前检查 `signal`：已中止（Stop、弹窗）则抛 `stopped`，不执行页面工具，也不包装成 `webmcp_execution_failed`。
 - `webmcpCall` 返回值必须经过 `filterValue()` 脱敏后再序列化为文本，输出超过 `51200` 字符时截断并附截断提示。
 - `peekTools(tabId)` 在受保护页面、脚本注入失败或任何异常下均静默返回 `[]`，永不 reject。
 - `formatHint(tools)`：数组为空返回 `''`；非空返回单行英文提示，以 `[WebMCP]` 开头，列出工具名（超过 8 个时截断并注明余数）并引导优先使用 `webmcp_list` / `webmcp_call`。

@@ -84,6 +84,19 @@ describe('scan：交互模式收录', () => {
     expect((await scan(p)).pageContent).not.toContain('Far')
     expect(refOn((await scan(p, { filter: 'all' })).pageContent, 'Far')).toBeDefined()
   })
+  test('offscreen：只数其他条件都满足、仅因视口外没收的；为 0、all 模式、给了 refId 时没有这个键', async () => {
+    const p = await fresh(`<div id="box"><button>Top</button><div style="height:3000px"></div><button>F1</button><a href="/f2">F2</a>
+      <button style="visibility:hidden">Gone</button><p>text</p></div>`)
+    const r = await scan(p)
+    expect(r.offscreen).toBe(2)
+    expect(r.pageContent).not.toContain('F1')
+    const all = await scan(p, { filter: 'all' })
+    expect('offscreen' in all).toBe(false)
+    expect('offscreen' in (await scan(p, { refId: refOn(r.pageContent, 'Top') }))).toBe(false)
+    await p.evaluate(() => window.scrollTo(0, 99999))
+    expect((await scan(p)).offscreen).toBe(1)
+    expect('offscreen' in (await scan(await fresh('<button>Only</button>')))).toBe(false)
+  })
   test('隐藏的不收（display/visibility/opacity/aria-hidden）；all 模式收', async () => {
     const p = await fresh(`
       <button>Shown</button><button style="display:none">H1</button><button style="visibility:hidden">H2</button>
@@ -386,6 +399,37 @@ describe('locate', () => {
     expect(r.coordinates[1]).toBeGreaterThan(0)
     expect(r.coordinates[1]).toBeLessThan(600)
   })
+  test.each([
+    ['display:none', '<button id="b" style="display:none">B</button>'],
+    ['零尺寸', '<button id="b" style="width:0;height:0;padding:0;border:0;overflow:hidden" aria-label="B"></button>'],
+    ['visibility:hidden', '<button id="b" style="visibility:hidden">B</button>'],
+    ['祖先 display:none', '<div style="display:none"><button id="b">B</button></div>'],
+  ])('点不到的元素（%s）→ 带 invisible', async (_n, html) => {
+    const p = await fresh(html)
+    const ref = refOn((await scan(p, { filter: 'all' })).pageContent, '"B"')
+    expect((await call(p, 'locate', ref)).invisible).toBe(true)
+  })
+  test.each([
+    ['display:contents 的按钮', '<button id="b" aria-label="B" style="display:contents"><i id="k" style="display:block;width:80px;height:30px">x</i></button>'],
+    ['只包着浮动子元素的链接', '<a id="b" href="/x" aria-label="B" style="display:block;height:0"><i id="k" style="float:left;width:80px;height:30px">x</i></a>'],
+    ['隐藏容器里重新显示的子元素', '<button id="b" aria-label="B" style="visibility:hidden"><i id="k" style="visibility:visible;display:block;width:80px;height:30px">x</i></button>'],
+  ])('自己没有面积、子元素可见（%s）→ 给子元素的中心，点它能触发本元素', async (_n, html) => {
+    const p = await fresh('<div style="height:2000px"></div>' + html)
+    await p.evaluate(() => document.getElementById('b')!.addEventListener('click', (e) => { e.preventDefault(); (window as any).hit = true }))
+    const ref = refOn((await scan(p, { filter: 'all' })).pageContent, '"B"')
+    const r = await call(p, 'locate', ref)
+    expect(r.invisible).toBeUndefined()
+    const box = await p.evaluate(() => document.getElementById('k')!.getBoundingClientRect().toJSON())
+    expect(r.coordinates[0]).toBeCloseTo(box.left + box.width / 2, 0)
+    expect(r.coordinates[1]).toBeCloseTo(box.top + box.height / 2, 0)
+    await p.mouse.click(r.coordinates[0], r.coordinates[1])
+    expect(await p.evaluate(() => (window as any).hit)).toBe(true)
+  })
+  test('opacity:0 的原生控件照样点得到', async () => {
+    const p = await fresh('<input type="checkbox" aria-label="B" style="opacity:0;width:20px;height:20px">')
+    const ref = refOn((await scan(p, { filter: 'all' })).pageContent, '"B"')
+    expect((await call(p, 'locate', ref)).invisible).toBeUndefined()
+  })
   test('编号失效 → success:false + ref_stale', async () => {
     const p = await fresh('<button id="b">B</button>')
     const ref = refOn((await scan(p)).pageContent, '"B"')
@@ -483,6 +527,29 @@ describe('formInput', () => {
   test('复选框被页面拦住没变 → input_invalid', async () => {
     const { p, ref } = await setup('<input type="checkbox" id="c" aria-label="#c#" onclick="return false">')
     expect((await fill(p, await ref('c'), true)).errorCode).toBe('input_invalid')
+  })
+  test('复选框点击后才异步变成目标状态 → 成功，只点一次', async () => {
+    const { p, ref } = await setup(`<input type="checkbox" id="c" aria-label="#c#"
+      onclick="event.preventDefault(); setTimeout(() => { this.checked = true }, 200)">`)
+    const r = await fill(p, await ref('c'), true)
+    expect(r.error).toBeUndefined()
+    expect(await p.evaluate(() => (document.getElementById('c') as HTMLInputElement).checked)).toBe(true)
+    expect((await events(p)).filter((e) => e.startsWith('click'))).toHaveLength(1)
+  })
+  test('后台标签：页面 1.5 秒后才更新 → 成功；前台仍按 800 毫秒判为被拦', async () => {
+    const box = `<input type="checkbox" id="c" aria-label="#c#"
+      onclick="event.preventDefault(); setTimeout(() => { this.checked = true }, 1500)">`
+    const front = await setup(box)
+    expect((await fill(front.p, await front.ref('c'), true)).errorCode).toBe('input_invalid')
+    const back = await setup(box)
+    await back.p.evaluate(() => Object.defineProperty(document, 'hidden', { get: () => true }))
+    expect((await fill(back.p, await back.ref('c'), true)).error).toBeUndefined()
+  })
+  test('复选框点击后被页面换成新元素 → ref_stale，不报成功', async () => {
+    const { p, ref } = await setup(`<input type="checkbox" id="c" aria-label="#c#"
+      onclick="event.preventDefault(); setTimeout(() => { this.outerHTML = this.outerHTML }, 50)">`)
+    const r = await fill(p, await ref('c'), true)
+    expect(r.errorCode).toBe('ref_stale')
   })
   test('单选：false → input_invalid；true → 选中', async () => {
     const { p, ref } = await setup('<input type="radio" name="g" id="r" aria-label="#r#">')

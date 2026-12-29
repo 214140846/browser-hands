@@ -98,6 +98,22 @@ describe('目标地址', () => {
     expect(Object.keys(r)).toEqual(['output'])
     expect(r.output).toContain(f.masked(target))
   })
+  test.each([
+    ['已提交到别的地址', { url: 'https://login.test/signin' }, 'https://login.test/signin'],
+    ['正在去往别的地址', { url: 'https://a.test/x', pendingUrl: 'https://b.test/next' }, 'https://b.test/next'],
+  ])('打网址后%s → 输出另含标签所在地址', async (_name, info, at) => {
+    const t = freshTab()
+    f.state.tabInfo.set(t, info)
+    const { output } = await navigate(t, { url: 'https://a.test/x' })
+    expect(output).toContain(f.masked('https://a.test/x'))
+    expect(output).toContain(f.masked(at))
+  })
+  test.each([['a.test', 'https://a.test/'], ['https://a.test/x', 'https://a.test/x'], ['HTTPS://A.test', 'https://a.test/']])('打 %p 停在 %p → 是同一地址，不加说明', async (url, at) => {
+    const plain = (await navigate(freshTab(), { url })).output
+    const t = freshTab()
+    f.state.tabInfo.set(t, { url: at })
+    expect((await navigate(t, { url })).output).toBe(plain)
+  })
   test.each([['back', 'back'], ['BACK', 'back'], ['Forward', 'forward'], ['forward', 'forward']])('%p → 历史%p', async (input, kind) => {
     const t = freshTab()
     f.state.tabInfo.set(t, { url: 'https://prev.test/p' })
