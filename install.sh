@@ -2,7 +2,7 @@
 # Browser Hands installer (macOS + Linux, POSIX sh).
 #
 #   curl -fsSL https://github.com/214140846/browser-hands/releases/latest/download/install.sh | sh
-#   sh install.sh [--dry-run] [--browser chrome|chromium|chrome-for-testing] [--dir DIR] [--uninstall]
+#   sh install.sh [--dry-run] [--browser chrome|chromium|chrome-for-testing|arc|dia] [--dir DIR] [--uninstall]
 #
 # What it does:
 #   1. checks for Node.js 18+

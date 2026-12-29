@@ -16,6 +16,11 @@ const local: Record<string, any> = {}
 const groups = new Map<number, { id: number; title: string; color: string; windowId: number }>()
 const removed: number[] = []
 const created: any[] = []
+const winCreated: any[] = []
+const winRemoved: number[] = []
+const wins = new Set([1])
+let nextWin = 50
+let spaceHidden = false // Dia：窗口正显示别的 space
 const onCreated = hub()
 const onRemoved = hub()
 const chrome: any = {
@@ -29,7 +34,22 @@ const chrome: any = {
       set: async (o: object) => void Object.assign(local, structuredClone(o)),
     },
   },
-  windows: { getLastFocused: async () => ({ id: 1 }), getAll: async () => [{ id: 1 }] },
+  windows: {
+    getLastFocused: async () => ({ id: 1 }),
+    getAll: async () => [...wins].map((id) => ({ id })),
+    create: async (arg: any) => {
+      winCreated.push(arg)
+      const id = nextWin++
+      wins.add(id)
+      const t = open(id)
+      return { id, tabs: [{ ...t }] }
+    },
+    remove: async (id: number) => {
+      wins.delete(id)
+      winRemoved.push(id)
+      for (const t of [...tabs.values()]) if (t.windowId === id) tabs.delete(t.id)
+    },
+  },
   tabs: {
     get: async (id: number) => {
       const t = tabs.get(id)
@@ -51,6 +71,7 @@ const chrome: any = {
     },
     group: async (arg: any) => {
       grouped.push(arg)
+      if (spaceHidden) throw new Error(`Tab not found for session ID: TabSessionID(value: ${arg.tabIds[0]})`)
       const g = arg.groupId ?? nextGroup++
       if (!groups.has(g)) groups.set(g, { id: g, title: '', color: 'grey', windowId: tabs.get(arg.tabIds[0])!.windowId })
       for (const id of arg.tabIds) tabs.get(id)!.groupId = g
@@ -91,6 +112,9 @@ beforeEach(() => {
   grouped.length = 0
   removed.length = 0
   created.length = 0
+  winCreated.length = 0
+  winRemoved.length = 0
+  spaceHidden = false
 })
 const userGroup = (title: string, color: string, windowId = 1) => {
   const id = nextGroup++
@@ -165,7 +189,8 @@ describe('Arc：清单模式', () => {
 describe('Chrome：组模式', () => {
   beforeEach(async () => setBrowser('chrome'))
 
-  test('开会话建标签组，joinGroup 入组', async () => {
+  test.each(['chrome', 'dia'])('%s：开会话建标签组，joinGroup 入组', async (kind) => {
+    await setBrowser(kind)
     const s = await beginCall(fresh())
     expect(tracksTabIds(s)).toBe(false)
     expect(s.groupId).toBeGreaterThan(0)
@@ -447,5 +472,130 @@ describe('默认任务名（server 给的会话标题）', () => {
     expect(store.sessions[s.id]).toMatchObject({ task: 'my task', taskByAgent: true })
     endCall(s)
     await closeSession(s.id)
+  })
+})
+
+describe('Dia：窗口正显示别的 space 时', () => {
+  beforeEach(async () => setBrowser('dia'))
+
+  test('建组失败但标签还在 → 会话改成清单模式，标签不泄漏', async () => {
+    spaceHidden = true
+    const s = await beginCall(fresh())
+    expect(tracksTabIds(s)).toBe(true)
+    expect(s.groupId).toBe(-1)
+    expect(s.tabIds).toEqual([s.mainTabId])
+    expect(created).toHaveLength(1)
+    endCall(s)
+    await closeSession(s.id)
+    expect(alive(s.mainTabId)).toBe(false)
+  })
+
+  test('会话中途切走 space：新标签入不了组 → 组里原有标签和新标签一起转清单', async () => {
+    const s = await beginCall(fresh())
+    const main = s.mainTabId
+    expect(tracksTabIds(s)).toBe(false)
+    spaceHidden = true
+    const t = open()
+    await joinGroup(s, t.id)
+    expect(s.tabIds).toEqual([main, t.id])
+    await admit(s, main)
+    await admit(s, t.id)
+    expect(store.sessions[s.id].tabIds).toEqual([main, t.id])
+    endCall(s)
+  })
+
+  test('转清单后，留在界面上的旧组不会被孤儿清理当成遗留组关掉', async () => {
+    const s = await beginCall(fresh())
+    const main = s.mainTabId
+    spaceHidden = true
+    await joinGroup(s, open().id)
+    endCall(s)
+    await sweepOrphans()
+    expect(alive(main)).toBe(true)
+  })
+
+  test('标签真的没了：照常报错', async () => {
+    const s = await beginCall(fresh())
+    spaceHidden = true
+    await expect(joinGroup(s, 99999)).rejects.toThrow('Tab not found')
+    expect(tracksTabIds(s)).toBe(false)
+    endCall(s)
+  })
+
+  test('其他浏览器分组失败不转清单', async () => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh())
+    spaceHidden = true
+    await expect(joinGroup(s, open().id)).rejects.toThrow()
+    expect(tracksTabIds(s)).toBe(false)
+    endCall(s)
+  })
+})
+
+describe('独立窗口（newWindow）', () => {
+  test.each(['chrome', 'dia', 'arc'])('%s：在后台开一个新窗口，窗口自带的标签当主标签', async (kind) => {
+    await setBrowser(kind)
+    const s = await beginCall(fresh(), { newWindow: true })
+    expect(winCreated).toEqual([{ url: 'about:blank', focused: false }])
+    expect(created).toHaveLength(0)
+    expect(tabs.get(s.mainTabId)!.windowId).toBe(s.windowId)
+    expect(s.windowId).not.toBe(1)
+    expect(s.ownWindowId).toBe(s.windowId)
+    endCall(s)
+    await closeSession(s.id)
+  })
+
+  test('会话已经有标签 → 报错，不开窗口', async () => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh())
+    endCall(s)
+    await expect(beginCall(s.id, { newWindow: true })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(winCreated).toHaveLength(0)
+    expect(s.running).toBe(0)
+  })
+
+  test.each([['closeSession', closeSession], ['closeGroup', closeGroup]] as const)('%s：自己开的窗口整个关掉，不留空白标签页', async (_n, close) => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh(), { newWindow: true })
+    const w = s.windowId
+    endCall(s)
+    await close(s.id)
+    expect(winRemoved).toEqual([w])
+    expect(alive(s.mainTabId)).toBe(false)
+    expect(created).toHaveLength(0)
+  })
+
+  test('用户在这个窗口里开了自己的标签 → 只关会话的标签，窗口留着', async () => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh(), { newWindow: true })
+    const main = s.mainTabId
+    const users = open(s.windowId)
+    endCall(s)
+    await closeSession(s.id)
+    expect(winRemoved).toHaveLength(0)
+    expect(alive(users.id)).toBe(true)
+    expect(alive(main)).toBe(false)
+    expect(created).toHaveLength(0)
+  })
+
+  test('ownWindowId 存盘：service worker 重启后还认得', async () => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh(), { newWindow: true })
+    expect(store.sessions[s.id].ownWindowId).toBe(s.windowId)
+    endCall(s)
+    await closeSession(s.id)
+  })
+
+  test('只剩自己这一个窗口时，仍先补一个普通标签页保住窗口', async () => {
+    await setBrowser('chrome')
+    const s = await beginCall(fresh(), { newWindow: true })
+    endCall(s)
+    const before = [...wins]
+    wins.clear()
+    wins.add(s.windowId)
+    await closeSession(s.id)
+    expect(created).toEqual([{ windowId: s.windowId, active: true }])
+    expect(winRemoved).toHaveLength(0)
+    for (const w of before) wins.add(w)
   })
 })

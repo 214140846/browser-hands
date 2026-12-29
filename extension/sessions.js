@@ -1,6 +1,7 @@
 // 会话 ↔ 标签组。一切建组/改组都排进会话自己的 serial 队列；靠 Chrome 事件自愈，不轮询。
 // 不支持标签组的浏览器退到「清单模式」：会话自己记 tabIds，不碰任何 tabGroups 接口。
-// 判据只有两条，都不靠猜：没有 chrome.tabGroups；或 host 报告拉起它的是 Arc（Arc 有这个接口，但 chrome.tabs.group 永不返回）。
+// 整个浏览器都走清单模式的判据只有两条，都不靠猜：没有 chrome.tabGroups；或 host 报告拉起它的是 Arc（Arc 有这个接口，但 chrome.tabs.group 永不返回）。
+// 另外 Dia 上单个会话可能中途转成清单模式，见 groupInto。
 import { browserKind } from './browser.js'
 import { api, createTab, getTab, limited } from './limits.js'
 
@@ -8,7 +9,7 @@ const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'ora
 const IDLE_MS = 20000
 const OWNED_MAX = 100 // 本工具建过的组的登记上限（按最近使用保留）
 
-const sessions = new Map() // sessionId -> {name, task, taskByAgent, groupId, mainTabId, color, windowId, emptied, tabIds?, running, timer}；tabIds 只在清单模式有
+const sessions = new Map() // sessionId -> {name, task, taskByAgent, groupId, mainTabId, color, windowId, ownWindowId?, emptied, tabIds?, running, timer}；tabIds 只在清单模式有，ownWindowId 只在会话自己开了窗口时有
 let nextColor = 0
 let loaded
 // 本工具建过的组：`<标签文字>|<颜色>` -> 最近使用时间。存 storage.local（浏览器重启后还在），孤儿清理只认这里登记过的组
@@ -32,6 +33,7 @@ function save() {
   for (const [k, s] of sessions) {
     out[k] = { name: s.name, task: s.task, taskByAgent: s.taskByAgent, groupId: s.groupId, mainTabId: s.mainTabId, color: s.color, windowId: s.windowId, emptied: s.emptied }
     if (s.tabIds) out[k].tabIds = s.tabIds
+    if (s.ownWindowId !== undefined) out[k].ownWindowId = s.ownWindowId
   }
   return limited('chrome.storage.session.set', () => chrome.storage.session.set({ sessions: out, nextColor }))
 }
@@ -122,18 +124,31 @@ const groupTab = async (groupId) => (groupId >= 0 ? (await api.tabs.query({ grou
 
 const groupTabs = (arg) => retryDrag(() => api.tabs.group(arg))
 
-// 分组并记下组 id。浏览器不回分组调用时标签本身是好的：会话改走清单模式，不让调用失败
+// 分组并记下组 id。浏览器不回分组调用，或 Dia 的窗口正显示别的 space（分组一律报错）时，标签本身是好的：会话改走清单模式，不让调用失败
 async function groupInto(s, arg) {
   try {
     s.groupId = await groupTabs(arg)
   } catch (e) {
     const id = arg.tabIds[0]
-    if (e?.code !== 'browser_timeout' || !(await getTab(id))) throw e
+    if ((e?.code !== 'browser_timeout' && (await browserKind()) !== 'dia') || !(await getTab(id))) throw e
     const had = await listTabs(s) // 列不出来就失败，会话保持原样；当成没有会丢掉原来的标签
     await forget(s) // 旧组还留在界面上；撤销登记，免得孤儿清理把它当遗留组关掉
     s.tabIds = [...new Set([...had.map((t) => t.id), id])]
     s.groupId = -1
   }
+}
+
+// 会话的新主标签：默认在当前窗口开一个空白页；newWindow 时开一个不抢焦点的新窗口，用它自带的标签
+async function openMain(s, newWindow) {
+  let t
+  if (newWindow) {
+    const w = await api.windows.create({ url: 'about:blank', focused: false })
+    t = w.tabs?.[0] ?? (await api.tabs.query({ windowId: w.id }))[0]
+    s.ownWindowId = w.id
+  } else t = await createTab({ windowId: await pickWindow(), active: false, url: 'about:blank' })
+  s.mainTabId = t.id
+  s.windowId = t.windowId
+  s.emptied = false
 }
 
 async function pickWindow() {
@@ -182,7 +197,7 @@ function markEmpty(s) {
   else s.groupId = -1
 }
 
-async function repairGroup(s, lazy) {
+async function repairGroup(s, lazy, newWindow) {
   const main = s.mainTabId >= 0 ? await getTab(s.mainTabId) : null
   if (main && s.groupId >= 0 && main.groupId === s.groupId) {
     // 正常
@@ -200,18 +215,15 @@ async function repairGroup(s, lazy) {
       markEmpty(s)
       return
     } else {
-      const t = await createTab({ windowId: await pickWindow(), active: false, url: 'about:blank' })
-      s.mainTabId = t.id
-      s.windowId = t.windowId
-      await groupInto(s, { tabIds: [t.id], createProperties: { windowId: t.windowId } })
-      s.emptied = false
+      await openMain(s, newWindow)
+      await groupInto(s, { tabIds: [s.mainTabId], createProperties: { windowId: s.windowId } })
     }
   }
   await syncGroup(s).catch(() => {}) // 组名、颜色改不了不影响干活
 }
 
 // 清单模式：只认 s.tabIds 里还活着的标签；全没了就新开一个空白页当主标签
-async function repairList(s, lazy) {
+async function repairList(s, lazy, newWindow) {
   s.groupId = -1
   const tabs = await aliveTabs([s.mainTabId, ...(s.tabIds ?? [])])
   s.tabIds = tabs.map((t) => t.id)
@@ -222,18 +234,20 @@ async function repairList(s, lazy) {
     return
   }
   if (keepEmpty(s, lazy)) return markEmpty(s)
-  const t = await createTab({ windowId: await pickWindow(), active: false, url: 'about:blank' })
-  s.mainTabId = t.id
-  s.windowId = t.windowId
-  s.tabIds = [t.id]
-  s.emptied = false
+  await openMain(s, newWindow)
+  s.tabIds = [s.mainTabId]
 }
 
-const repair = async (s, lazy) => (listed(s) || (await groupsUnusable()) ? repairList(s, lazy) : repairGroup(s, lazy))
+async function repair(s, lazy, newWindow) {
+  if (newWindow && (await sessionTabs(s)).length)
+    throw Object.assign(new Error('new_window only works while the session has no tabs. Call tabs_close_group first, then try again.'), { code: 'invalid_params' })
+  return listed(s) || (await groupsUnusable()) ? repairList(s, lazy, newWindow) : repairGroup(s, lazy, newWindow)
+}
 
 // 一次调用的开头/结尾：开头保证组存在并标 ⌛，结尾空闲计时后标 ✅。
 // lazy：会话的标签已全关时不补空白页（tabs_context_mcp 等只看不用标签的调用）
-export async function beginCall(sessionId, { lazy = false } = {}) {
+// newWindow：会话还没有标签时，主标签开在新窗口里；已有标签则报错
+export async function beginCall(sessionId, { lazy = false, newWindow = false } = {}) {
   await load()
   let s = sessions.get(sessionId)
   if (!s) {
@@ -244,7 +258,7 @@ export async function beginCall(sessionId, { lazy = false } = {}) {
   clearTimeout(s.timer)
   try {
     await serial(s, async () => {
-      await repair(s, lazy)
+      await repair(s, lazy, newWindow)
       await save()
     })
   } catch (e) {
@@ -308,14 +322,22 @@ const sessionTabs = async (s) =>
   listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? api.tabs.query({ groupId: s.groupId }) : aliveTabs([s.mainTabId])
 
 // 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
-// 窗口关了在 Windows / Linux 上可能让整个浏览器退出
-async function closeTabs(tabs) {
+// 窗口关了在 Windows / Linux 上可能让整个浏览器退出。会话自己开的窗口（ownWindowId）里没有别的标签时整个关掉，
+// 除非它是最后一个窗口。要直接关窗口：Dia 关掉窗口里最后一个标签后会自己补一个新标签页，窗口关不掉
+async function closeTabs(tabs, ownWindowId) {
   const byWindow = new Map()
   for (const t of tabs) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
   for (const [windowId, ids] of byWindow) {
     const all = await api.tabs.query({ windowId }).catch(() => null)
     // 查不到时也开一个：多一个空标签，好过把用户的窗口关没。放在后台，不切走用户正看的标签
-    if (!all || (all.length && all.every((t) => ids.includes(t.id)))) await api.tabs.create({ windowId, active: !!all }).catch(() => {})
+    if (!all) {
+      await api.tabs.create({ windowId, active: false }).catch(() => {})
+      continue
+    }
+    if (!all.length || !all.every((t) => ids.includes(t.id))) continue
+    const own = windowId === ownWindowId && (await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])).length > 1
+    if (own) await api.windows.remove(windowId).catch(() => {})
+    else await api.tabs.create({ windowId, active: true }).catch(() => {})
   }
   await Promise.all(tabs.map((t) => api.tabs.remove(t.id).catch(() => {})))
   return tabs.map((t) => t.id)
@@ -328,7 +350,7 @@ export async function closeGroup(sessionId) {
   if (!s) return { closedTabIds: [] }
   return serial(s, async () => {
     const tabs = await sessionTabs(s)
-    const ids = await serial(closing, () => closeTabs(tabs))
+    const ids = await serial(closing, () => closeTabs(tabs, s.ownWindowId))
     await forget(s)
     markEmpty(s)
     await save()
@@ -358,7 +380,7 @@ export async function closeSession(sessionId) {
     // 排到自己时再列一次：前面排着的可能正在开标签，刚才还没有它
     const { found, tabs } = await list()
     sessions.delete(sessionId)
-    await serial(closing, () => closeTabs(tabs))
+    await serial(closing, () => closeTabs(tabs, s.ownWindowId))
     if (found) await forget(s)
     await save()
   })

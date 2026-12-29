@@ -654,9 +654,10 @@ async function dispatch(method, params, sessionId, trail) {
   if (!sessionId) return run(params, undefined, undefined, undefined, undefined, trail)
   if (stoppedSessions.has(sessionId) && method !== 'jev_task_release' && method !== 'batch_end') throw stoppedError()
 
-  const lazy = LAZY.has(method) && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
+  const newWindow = method === 'tabs_context_mcp' && params.new_window === true
+  const lazy = LAZY.has(method) && !newWindow && !(method === 'tabs_context_mcp' && params.createIfEmpty === true)
   trail.at('prepare the tab group')
-  const s = await beginCall(sessionId, { lazy })
+  const s = await beginCall(sessionId, newWindow ? { lazy, newWindow } : { lazy })
   try {
     if (trail.over) throw stoppedError() // 准备标签组期间整次调用已超时
     trail.at('check the tab')

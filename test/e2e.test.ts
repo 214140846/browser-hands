@@ -125,6 +125,23 @@ test('两个会话各有组，互相动标签被拒，一个断开另一个照�
   await until(async () => !(await groupOf(cb.tabGroupId)))
 })
 
+test('new_window：首个标签开在自己的新窗口里并建组；已有标签再要 → 报错；断开后窗口关掉', async () => {
+  const W = await newClient('W')
+  const wins = () => sw().evaluate(async () => (await chrome.windows.getAll()).map((w) => w.id))
+  const before = await wins()
+  const c = parse(await W.callTool({ name: 'tabs_context_mcp', arguments: { new_window: true } }))
+  expect(c.availableTabs.length).toBe(1)
+  const [t] = await tabsIn(c.tabGroupId)
+  expect(before).not.toContain(t.windowId)
+  expect((await wins()).length).toBe(before.length + 1)
+  const again: any = await W.callTool({ name: 'tabs_context_mcp', arguments: { new_window: true } })
+  expect(again.isError).toBe(true)
+  expect(again.content[0].text).toContain('tabs_close_group')
+  await W.close()
+  await until(async () => !(await wins()).includes(t.windowId))
+  expect((await wins()).sort()).toEqual(before.sort())
+})
+
 test('组名被用户改掉会改回；组被关后只看标签不重建，createIfEmpty 或要用标签的调用才重建', async () => {
   const C = await newClient('C')
   const c1 = parse(await C.callTool({ name: 'tabs_context_mcp', arguments: {} }))
