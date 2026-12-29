@@ -547,6 +547,12 @@ describe('hello', () => {
     expect(f.state.store.get('profileId')).toBe(a)
     expect((await H('hello', {}, undefined)).profileId).toBe(a)
   })
+  test('profileId：几个会话同时首次握手，拿到的是同一个', async () => {
+    f.over['storage.get'] = async () => (await tick(), {}) // 读的时候都还没有
+    const ids = (await Promise.all([1, 2, 3].map(() => H('hello', {}, undefined)))).map((r) => r.profileId)
+    expect(new Set(ids).size).toBe(1)
+    expect(f.state.store.get('profileId')).toBe(ids[0])
+  })
   test('profileId：已存的值原样返回，不重写', async () => {
     f.state.store.set('profileId', 'fixed-id')
     expect((await H('hello', {}, undefined)).profileId).toBe('fixed-id')

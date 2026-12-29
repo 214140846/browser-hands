@@ -64,7 +64,7 @@ const rejected = async (name: string, args: Record<string, unknown>) => {
   }
   expect(bad).toBe(true)
   expect(S.calls.length).toBe(0)
-  expect(S.refreshCount).toBe(0)
+  expect(S.readyCount + S.refreshCount).toBe(0)
 }
 
 // ---------- 导入副作用 ----------
@@ -508,15 +508,22 @@ describe('find', () => {
 
 // ---------- 通用流程 ----------
 describe('选浏览器', () => {
-  test('调用前先 refresh', async () => {
+  test('调用前先 ready', async () => {
     await call('tabs_create_mcp')
-    expect(S.refreshCount).toBe(1)
+    expect(S.readyCount).toBe(1)
   })
   test('一个都不在线：错误 = explainNoBrowser 的文字，无插件调用', async () => {
     S.pickResult = { error: '', none: true }
     const r = await call('read_page')
     expect(r.isError).toBe(true)
     expect(text(r)).toContain(S.noBrowserText)
+    expect(S.calls.length).toBe(0)
+  })
+  test('选过的断了、一个都不在线：先说断的是谁，再附排查说明', async () => {
+    S.pickResult = { error: 'GONE-TEXT', code: 'browser_gone', none: true }
+    const t = text(await call('read_page'))
+    expect(t).toContain('GONE-TEXT')
+    expect(t.indexOf(S.noBrowserText)).toBeGreaterThan(t.indexOf('GONE-TEXT'))
     expect(S.calls.length).toBe(0)
   })
   test('pick 给出 error：错误文字就是它，无插件调用；提示器照常被问（isError 为真）', async () => {

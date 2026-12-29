@@ -114,7 +114,7 @@ test('switch_browser 没人点：超时返回 timed_out，确认窗被关，选�
   expect(browsers.find((b: any) => b.inUse).name).toBe('renamed')
 })
 
-test('选中的浏览器关了报 browser_gone 并附在线列表，之后剩一个自动选', async () => {
+test('选中的浏览器关了：一直报 browser_gone 并附在线列表，不换到剩下的那个；重新选了才用它', async () => {
   await b2.ctx.close()
   const r: any = await until(async () => {
     const x = await call('tabs_context_mcp')
@@ -122,6 +122,13 @@ test('选中的浏览器关了报 browser_gone 并附在线列表，之后剩一
   })
   expect(r.content[0].text).toContain('one')
   expect(r.content[0].text).not.toContain('renamed (')
+  const before = await groupCount(b1)
+  const again = await call('tabs_context_mcp', { createIfEmpty: true })
+  expect(again.isError).toBe(true)
+  expect(again.content[0].text).toContain('browser_gone')
+  expect(await groupCount(b1)).toBe(before)
+  const one = parse(await call('list_connected_browsers')).browsers.find((b: any) => b.name === 'one').deviceId
+  expect((await call('select_browser', { deviceId: one })).isError).toBeFalsy()
   expect((await call('tabs_context_mcp')).isError).toBeFalsy()
 })
 

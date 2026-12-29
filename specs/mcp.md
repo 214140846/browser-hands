@@ -27,12 +27,13 @@
 | `./paths` | `PROTOCOL_VERSION` | `number` | 与插件握手时报告的协议版本比对 |
 | `./browsers` | `explainNoBrowser` | `() => Promise<string>` | 没有在线浏览器时给出的解释文字 |
 | `./browsers` | 类型 `Conn` | `{ call(method: string, params?: unknown, sessionId?: string): Promise<any> }` | 与插件通信。失败时 reject 一个 `Error`，其 message 通常形如 `code: 文字`；本模块只透传 message，不解析。每次调用都会在限定时间内有结果（见 8.4）。message 以 `no_reply`、`browser_gone` 开头时，本模块据此跳过收尾 |
-| `./registry` | `refresh` | `() => Promise<void>` | 每次需要浏览器前先等它扫完在线浏览器 |
+| `./registry` | `ready` | `() => Promise<void>` | 每次调用工具前先等它，见 `specs/registry.md` |
+| `./registry` | `refresh` | `() => Promise<void>` | 浏览器管理三工具先等它扫完在线浏览器 |
 | `./registry` | `refreshInfo` | `() => Promise<void>` | 重新握手刷新浏览器名称 / 邮箱 |
-| `./registry` | `pick` | `() => { browser: { conn: Conn, info: { protocolVersion: number, ... } } } \| { error: string, code?: string, none?: boolean }` | 选出本次要用的浏览器。`none: true` 表示一个都不在线（此时 `error` 为空串）；其他 `error` 是可直接给客户端看的文字 |
+| `./registry` | `pick` | `() => { browser: { conn: Conn, info: { protocolVersion: number, ... } } } \| { error: string, code?: string, none?: boolean }` | 选出本次要用的浏览器，规则见 `specs/registry.md`。`none: true` 表示一个都不在线；非空的 `error` 是可直接给客户端看的文字 |
 | `./registry` | `online` | `() => unknown[]` | 在线浏览器列表，只看长度是否为 0 |
 | `./registry` | `describe` | `() => string` | 在线浏览器的文字列表 |
-| `./registry` | `select` | `(deviceId: string) => void` | 选定浏览器；deviceId 不在线时同步抛 `Error` |
+| `./registry` | `select` | `(deviceId: string) => void` | 选定浏览器；deviceId 不在线时照样记下，并同步抛 `Error` |
 | `./registry` | `switchBrowser` | `(timeoutMs: number) => Promise<unknown \| null>` | 让用户在浏览器里点连接；超时返回 `null`，否则返回被选中的浏览器 |
 | `./find-local` | `parseTree` | `(pageContent: string) => rows` | 把无障碍树文本解析成行 |
 | `./find-local` | `findLocal` | `(rows, query: string) => candidates` | 本地关键词打分，返回候选（`ref`、`role`、`label`、`p`），不调任何模型 |
@@ -124,8 +125,8 @@
 
 | 情形 | 结果 |
 |---|---|
-| 选浏览器之前 | `refresh()` 已完成（`refresh` 在 `pick` 之前被调用并等待） |
-| `pick` 返回 `none: true` | 结果为错误（`isError: true`），文字为 `explainNoBrowser()` 的返回；不发任何 `conn.call` |
+| 选浏览器之前 | `ready()` 已完成（`ready` 在 `pick` 之前被调用并等待） |
+| `pick` 返回 `none: true` | 结果为错误（`isError: true`），文字为 `explainNoBrowser()` 的返回，`error` 非空时放在它前面；不发任何 `conn.call` |
 | `pick` 返回 `error` | 结果为错误，文字为该 `error`；不发任何 `conn.call` |
 | `pick` 返回浏览器 | 用该浏览器执行 |
 

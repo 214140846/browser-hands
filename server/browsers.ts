@@ -77,8 +77,11 @@ function dial(path: string): Promise<Socket> {
 
 export type Browser = { conn: Conn; info: HelloInfo }
 
-// 连上一个 socket 并握手；死 socket 删掉，插件没应答的不删
-export async function openSocket(path: string): Promise<Browser | null> {
+// 握手：问对方是谁，最多等 5 秒
+export const hello = (conn: Conn): Promise<HelloInfo> => conn.call('hello', {}, undefined, HELLO_MS)
+
+// 连上一个 socket 并握手。没人在听（残留文件，删掉）或中途断开：null；连上了但没回 hello：'silent'，说明有个浏览器在，只是还不知道是谁
+export async function openSocket(path: string): Promise<Browser | 'silent' | null> {
   let sock: Socket
   try {
     sock = await dial(path)
@@ -88,10 +91,11 @@ export async function openSocket(path: string): Promise<Browser | null> {
   }
   const conn = new Conn(sock, path)
   try {
-    return { conn, info: await conn.call('hello', {}, undefined, HELLO_MS) }
+    return { conn, info: await hello(conn) }
   } catch {
+    if (conn.closed) return null
     conn.close()
-    return null
+    return 'silent'
   }
 }
 

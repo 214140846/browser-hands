@@ -71,13 +71,20 @@ export async function profileEmail() {
   }
 }
 
+// 这个浏览器的编号，没有就生成。几个会话会同时来握手：共用同一次读写，否则每个会话各拿到一个编号，存下来的只有最后一个
+let idJob
+const profileIdOnce = () =>
+  (idJob ??= (async () => {
+    const { profileId } = await limited('chrome.storage.local.get', () => chrome.storage.local.get('profileId'))
+    if (typeof profileId === 'string' && profileId) return profileId
+    const fresh = crypto.randomUUID()
+    await limited('chrome.storage.local.set', () => chrome.storage.local.set({ profileId: fresh }))
+    return fresh
+  })().finally(() => (idJob = undefined)))
+
 async function hello() {
-  const stored = await limited('chrome.storage.local.get', () => chrome.storage.local.get(['profileId', 'profileName']))
-  let profileId = stored.profileId
-  if (typeof profileId !== 'string' || !profileId) {
-    profileId = crypto.randomUUID()
-    await chrome.storage.local.set({ profileId })
-  }
+  const profileId = await profileIdOnce()
+  const stored = await limited('chrome.storage.local.get', () => chrome.storage.local.get('profileName'))
   const platform = await api.runtime.getPlatformInfo()
   return {
     profileId,

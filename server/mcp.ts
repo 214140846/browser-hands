@@ -12,7 +12,7 @@ import { findLocal, formatFind, parseTree } from './find-local'
 import { makeHinter, truncateOutput } from './output'
 import RAW_INSTRUCTIONS from './instructions.md' with { type: 'text' }
 import { PROTOCOL_VERSION } from './paths'
-import { describe, online, pick, refresh, refreshInfo, select, switchBrowser } from './registry'
+import { describe, online, pick, ready, refresh, refreshInfo, select, switchBrowser } from './registry'
 import { makeDefaultName } from './session-title'
 
 // Server instructions: bundled from instructions.md at build time (first-line HTML comment stripped)
@@ -424,10 +424,10 @@ type Result = { content: Piece[]; isError: boolean }
 
 // 选浏览器；失败直接给出可返回的结果
 async function chooseBrowser(): Promise<{ ok: true; conn: Conn; info: any } | { ok: false; text: string }> {
-  await refresh()
+  await ready()
   const p = pick() as any
   if (p.browser) return { ok: true, conn: p.browser.conn, info: p.browser.info }
-  return { ok: false, text: p.none ? await explainNoBrowser() : String(p.error) }
+  return { ok: false, text: [p.error, p.none && (await explainNoBrowser())].filter(Boolean).join('\n\n') }
 }
 
 async function withBrowser(name: string, args: any, body: (c: Ctx, info: any) => Promise<{ pieces: Piece[]; isError?: boolean }>): Promise<Result> {
@@ -561,7 +561,7 @@ const MANAGE: Record<string, { desc: string; shape: z.ZodRawShape; run: (a: any)
     run: listBrowsers,
   },
   select_browser: {
-    desc: 'Choose which connected browser all later tool calls go to. Needed only when more than one browser is connected.',
+    desc: 'Choose which connected browser all later tool calls go to. Needed only when more than one browser is connected. The choice stays: if that browser disconnects, calls fail until it reconnects or you choose again. They never go to another browser.',
     shape: { deviceId: str.describe('Device id as listed by list_connected_browsers.') },
     run: selectBrowser,
   },
