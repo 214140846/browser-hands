@@ -73,12 +73,20 @@ function tryOnce(tabId) {
     }
     chrome.debugger.attach({ tabId }, PROTOCOL, () => {
       const t = lastErrorText()
+      if (settled && (!t || isAlready(t))) attachedLate(tabId)
       finish(t ? { text: t } : { ok: true })
     })
   })
 }
 
 const isAlready = (text) => /already attached/i.test(text)
+
+// 放弃等待之后才挂上：标签没有问题，清掉失败记忆。没人在用就断开，不然调试横幅会一直留着
+function attachedLate(tabId) {
+  const c = card(tabId)
+  c.failure = null
+  if (!c.live && !c.pending) void detach(tabId)
+}
 
 // 在页内删除非本扩展的扩展 iframe（含 shadow root 内），返回删除个数
 function purgeForeignFrames(ownId) {

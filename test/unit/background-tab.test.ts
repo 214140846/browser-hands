@@ -60,6 +60,18 @@ describe('前台判定', () => {
     expect(await withFocusEmulation(t.id, async () => 'ok')).toBe('ok')
     expect(focusCmds(t.id)).toEqual(emulated ? [true, false] : [])
   })
+  test('浏览器没回话 → 按后台处理，照样模拟：漏掉的话，冻结的页面不会醒', async () => {
+    const t = fg()
+    const get = f.chrome.tabs.get
+    let asked = 0
+    f.chrome.tabs.get = (id: number) => (asked++ ? get(id) : new Promise(() => {})) // 只有判断前后台那一次不回
+    try {
+      expect(await withFocusEmulation(t.id, async () => 'ok')).toBe('ok')
+    } finally {
+      f.chrome.tabs.get = get
+    }
+    expect(focusCmds(t.id)).toEqual([true, false])
+  })
   test('读不到标签 → 直接执行 fn，不发命令', async () => {
     let ran = false
     expect(await withFocusEmulation(31337, () => ((ran = true), 5))).toBe(5)

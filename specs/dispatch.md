@@ -68,7 +68,7 @@
 | `./background-tab.js` | `newTabNote` | `(ids: number[]) => string`，同步 | 把新开标签 id 变成给代理看的附注（无新标签时为空串） |
 | `./frames.js` | `parseRef` | `(ref: string) => { frameId: number, ref: string }` | `ref` 形如 `ref_5` 或 `f2:ref_5`；前者 frame 为 0 |
 | `./frames.js` | `prefixRefs` | `(text: string, frameId: number) => string` | 给一段 `read_page` 输出里的编号加上 frame 前缀；`frameId` 为 0 时原样返回 |
-| `./frames.js` | `scanAll` | `(tabId, args: unknown[]) => Promise<{ frameId: number, result: ScanResult, partial?: true }[]>` | 每个 frame 扫一次页面，主 frame（`frameId` 0）在最前。`partial: true` = 有 iframe 没回应，只有主 frame |
+| `./frames.js` | `scanAll` | `(tabId, args: unknown[]) => Promise<{ frameId: number, result: ScanResult, partial?: true }[]>` | 每个 frame 扫一次页面，主 frame（`frameId` 0）在最前。`partial: true` = 有 iframe 没回应，只有主 frame。整批里没有主 frame 的结果时单独再问一次；还是没有就 reject，不返回空列表 |
 | `./frames.js` | `inPage` | `(tabId, op: string, args: unknown[], frameId?: number) => Promise<any>` | 在指定 frame（缺省主 frame）里调页内函数 |
 | `./frames.js` | `callOnRef` | `(tabId, ref: string, op: string, args: unknown[]) => Promise<any>` | 在 `ref` 所属 frame 里调页内函数 `op`，第一个实参由它换成本地编号 |
 | `./frames.js` | `locateRef` | `(tabId, ref: string, opts?: { scrollOnly?: boolean }) => Promise<[number, number]>` | 把元素滚到视野中并返回其中心点（主页面视口像素）；找不到时 reject。元素没有可见区域时 reject `element_not_visible`，给了 `scrollOnly: true` 时不为此报错 |

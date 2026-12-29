@@ -8,6 +8,7 @@ const groups = new Map<number, any>()
 const store: any = {}
 let nextId = 10
 let wins: any[] = []
+let created: (t: any) => Promise<void>
 const stalled = { group: (_id: number) => false, query: (_w?: number) => false, update: false, tabs: false, win: false }
 const pick = (o: any, k: any) => Object.fromEntries([k].flat().filter((x: string) => x in o).map((x: string) => [x, o[x]]))
 const area = (o: any) => ({ get: async (k: any) => pick(o, k), set: async (v: any) => void Object.assign(o, structuredClone(v)) })
@@ -16,7 +17,7 @@ const chrome: any = {
   storage: { session: area(store), local: area({}) },
   windows: { getLastFocused: async () => wins[0], getAll: async () => wins },
   tabs: {
-    onCreated: quiet,
+    onCreated: { addListener: (f: any) => (created = f) },
     onRemoved: quiet,
     get: async (id: number) => { if (stalled.tabs) return never(); if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`); return { ...tabs.get(id)! } },
     create: async ({ windowId, active }: any) => { const t = { id: ++nextId, windowId, groupId: -1, active }; tabs.set(t.id, t); return { ...t } },
@@ -105,3 +106,21 @@ test('关标签前查不到窗口里还有没有别的标签：补开的空标�
   expect(tabs.has(main)).toBe(false)
   expect(tabs.get(nextId)).toMatchObject({ windowId: 1, active: false })
 }, 14000)
+test('会话结束时列不出标签（清单模式）：按记着的编号关掉，不留在用户的标签栏里', async () => {
+  stalled.group = () => true
+  const s = await beginCall('A')
+  const main = s.mainTabId
+  stalled.tabs = true
+  await closeSession('A')
+  expect(tabs.has(main)).toBe(false)
+}, 45000)
+test('网页弹出新标签时查「谁打开的」没回话：再问一次，不当成不是本会话的', async () => {
+  const s = await beginCall('A')
+  const child = await chrome.tabs.create({ windowId: 1 })
+  stalled.tabs = true
+  const p = created({ id: child.id, openerTabId: s.mainTabId })
+  await Bun.sleep(50)
+  stalled.tabs = false
+  await p
+  await admit(s, child.id)
+}, 30000)

@@ -50,7 +50,8 @@
 
 | 失败 | 结果 |
 |---|---|
-| 读不到标签 | `withFocusEmulation`：按「不需要模拟」直接执行 `fn`；`wakeHidden`：什么都不做；`beginClickInterception`：`null` |
+| 标签不存在 | `withFocusEmulation`：按「不需要模拟」直接执行 `fn`；`wakeHidden`：什么都不做；`beginClickInterception`：`null` |
+| 查标签时浏览器没回话（`browser_timeout`） | 前后台判定：按「后台」。多唤醒一次无害，漏掉的话冻结的页面不会醒；`beginClickInterception`：`null` |
 | 读不到窗口 | 前后台判定：按「后台」；`beginClickInterception`：`null` |
 | 开启焦点模拟的命令失败 | `fn` 照常执行、结果照常返回；本轮是否加静音不约束；但只要这一轮加了静音，结束时就必须撤掉，不得残留本模块加的静音 |
 | 关闭焦点模拟的命令失败 | 吞掉；静音照常按第 4 节撤销 |

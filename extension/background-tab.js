@@ -3,7 +3,7 @@
 import { send, withDebugger } from './debugger.js'
 import { browserKind } from './browser.js'
 import { joinGroup, tracksTabIds } from './sessions.js'
-import { api, createTab, limited } from './limits.js'
+import { api, createTab, getTab, limited } from './limits.js'
 import { setWaker } from './inject.js'
 
 // ---------- 小工具 ----------
@@ -19,9 +19,15 @@ const soft = async (fn) => {
 
 const SMALL_MS = 5000 // 焦点模拟、唤醒截图这类辅助命令的上限：它们失败不影响动作，不值得等满调试命令的默认时限
 
-// 标签是否在后台：true / false；读不到标签返回 undefined
+// 标签是否在后台：true / false；标签不存在返回 undefined。
+// 浏览器没回话时不知道，按后台处理：多唤醒一次无害，漏掉的话冻结的页面不会醒，动作只能等到超时
 const probeBackground = async (tabId) => {
-  const tab = await soft(() => api.tabs.get(tabId))
+  let tab
+  try {
+    tab = await getTab(tabId)
+  } catch {
+    return true
+  }
   if (!tab) return undefined
   if (!tab.active) return true
   const win = await soft(() => api.windows.get(tab.windowId))

@@ -18,7 +18,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // 页面缩放为 z 时，CSS 宽度 = 模拟宽度 / z，所以先乘回来；向上取整保证换算后不小于要求的宽度
 async function apply(tabId, st) {
-  st.zoom = (await api.tabs.getZoom(tabId).catch(() => 1)) || 1
+  const zoom = await api.tabs.getZoom(tabId).catch((e) => {
+    if (e?.code === 'browser_timeout') throw e // 不知道缩放就不能当成 100%：发出去的尺寸会是错的
+    return 1
+  })
+  st.zoom = zoom || 1
   await Promise.all([
     send(tabId, 'Emulation.setDeviceMetricsOverride', {
       width: Math.ceil(st.width * st.zoom),

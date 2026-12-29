@@ -80,6 +80,7 @@
 | Chrome 报外部扩展 iframe 拦截（`Cannot access a chrome-extension:// URL of different extension`） | 见下方「外部扩展拦截」 |
 | Chrome 报其他错误 | reject `debugger_attach_failed`，不等待、不重试，记入失败记忆 |
 | 某一次挂载尝试 8 秒内 Chrome 不回应 | reject `debugger_attach_failed`，记入失败记忆。8 秒按每次尝试单独计（外部扩展拦截后的每次重试各有 8 秒）；某次重试超时即以超时结束，不再继续重试 |
+| 超时之后 Chrome 才挂上（或回 `already attached`） | 立即清除失败记忆；本模块没有记着挂上、也没有挂载在进行时断开，不留调试横幅 |
 
 scheme 判断大小写敏感（Chrome 给出的地址 scheme 本就是小写）；其他 scheme（如 `file:`、`data:`、`chrome-search:`）不算受保护。
 

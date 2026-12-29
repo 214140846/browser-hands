@@ -340,9 +340,9 @@ export async function closeSession(sessionId) {
   if (!s) return {}
   clearTimeout(s.timer)
   s.running = 0
-  // 列不出标签（浏览器没回话）：照样结束会话，但保留登记，留给下次启动的孤儿清理去关
+  // 列不出标签（浏览器没回话）：照样结束会话。清单模式按记着的编号关；组模式保留登记，留给下次启动的孤儿清理
   const found = await sessionTabs(s).catch(() => null)
-  const tabs = found ?? []
+  const tabs = found ?? (s.tabIds ?? []).map((id) => ({ id, windowId: s.windowId }))
   const ids = tabs.map((t) => t.id)
   for (const h of sessionClosedHooks) {
     try {
@@ -403,16 +403,19 @@ chrome.tabGroups?.onUpdated.addListener(async (g) => {
   }
 })
 
+// 事件只来一次，没回话就再问一次：当成「不是本会话的」，网页弹出的标签就没人管了
+const askTab = (id) => getTab(id).catch(() => getTab(id)).catch(() => null)
+
 // 新标签：opener 属于某会话就并入那个会话（事件驱动，不轮询）
 chrome.tabs.onCreated.addListener(async (tab) => {
   if (tab.openerTabId === undefined || tab.id === undefined) return
   await load()
-  const opener = await api.tabs.get(tab.openerTabId).catch(() => null)
+  const opener = await askTab(tab.openerTabId)
   if (!opener) return
   const s = [...sessions.values()].find((x) => ownsTab(x, opener))
   if (!s || ownsTab(s, tab)) return
   if (!listed(s)) {
-    const cur = await api.tabs.get(tab.id).catch(() => null)
+    const cur = await askTab(tab.id)
     if (!cur || cur.groupId === s.groupId) return
   }
   await joinGroup(s, tab.id).catch(() => {})

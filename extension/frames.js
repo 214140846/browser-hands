@@ -2,7 +2,7 @@
 // 按编号点击时在对应 frame 里算位置，再加上各层 iframe 在父页面里的偏移，换成主页面坐标。
 // 偏移换算是新写的：跨源 iframe 拿不到 frameElement，改用「子 frame postMessage 给父 frame，父按 event.source 对上 iframe 元素」。
 
-import { INJECT_TIMEOUT_MS } from './errors.js'
+import { INJECT_TIMEOUT_MS, pageLoadingError } from './errors.js'
 import { inject } from './inject.js'
 import { api } from './limits.js'
 
@@ -47,7 +47,7 @@ export function callOnRef(tabId, ref, op, args = []) {
 const ALL_FRAMES_MS = 8000
 
 // 所有 frame 各扫一次，返回 [{frameId, result}]，主 frame 在最前；没注入的 frame 补注入后重试。
-// 只要有一个 iframe 一直加载不完，Chrome 就不返回整批结果：等不到就只扫主 frame，结果带 partial: true
+// 只要有一个 iframe 一直加载不完，Chrome 就不返回整批结果：等不到、或里面没有主 frame 的结果，就只扫主 frame，结果带 partial: true
 export async function scanAll(tabId, args, op = 'scan') {
   try {
     return await scanFrames(tabId, args, op)
@@ -68,7 +68,9 @@ async function scanFrames(tabId, args, op) {
     const again = await run({ tabId, frameIds: missing })
     for (const a of again) results[results.findIndex((r) => r.frameId === a.frameId)] = a
   }
-  return results.filter((r) => r.result != null).sort((a, b) => a.frameId - b.frameId)
+  const out = results.filter((r) => r.result != null).sort((a, b) => a.frameId - b.frameId)
+  if (out[0]?.frameId !== 0) throw pageLoadingError(ALL_FRAMES_MS) // 主页面没给结果（正在跳转、脚本迟到作废）：由 scanAll 单独再问一次
+  return out
 }
 
 // 把一个 frame 的扫描结果里的编号加上前缀

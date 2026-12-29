@@ -21,7 +21,7 @@
 | 情形 | 结果 |
 |---|---|
 | 开启 | 发 `Emulation.setDeviceMetricsOverride` 与 `Emulation.setTouchEmulationEnabled`，等页面实测宽度符合要求后才 resolve |
-| 页面缩放为 z | 发出的宽高乘以 z 并向上取整，使 `innerWidth` 等于要求的宽度。z 小于 1 时允许 1/z 像素的取整误差 |
+| 页面缩放为 z | 发出的宽高乘以 z 并向上取整，使 `innerWidth` 等于要求的宽度。z 小于 1 时允许 1/z 像素的取整误差。查 z 时浏览器没回话：以 `browser_timeout` 失败，不当成 100% |
 | 首次实测不符 | 调一次 `wakeHidden`（隐藏标签不渲染就不重排），再每 100 毫秒读一次，共等 3 秒 |
 | 3 秒后仍不符，或页面不回应 | 撤销模拟，断开调试器，reject `viewport_not_applied`；读到过尺寸时 message 含实测宽高 |
 | 确认期间 `signal` 中止（弹窗、Stop） | 仍以原错误 reject，但保留模拟。下一次 `withViewport` 先确认尺寸再执行，确认不了就报 `viewport_lost`。否则调用方只看到弹窗错误，不知道尺寸已被撤销 |
