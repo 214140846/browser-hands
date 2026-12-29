@@ -52,7 +52,9 @@ test('等待中连接断开：立即报 browser_gone', async () => {
   const p = within(conn.call('computer', {}, 'S'), 1500)
   await Bun.sleep(30)
   socks[0].destroy()
-  expect((await p).e).toStartWith('browser_gone:')
+  const { e } = await p
+  expect(e).toStartWith('browser_gone:')
+  expect(e).toContain('may or may not have happened') // 已经发出去了，不能让代理当成没做
 })
 test('连接断开之后再发请求：立即报 browser_gone，不会一直等', async () => {
   const { conn, socks } = await fakeHost('dead', () => {})

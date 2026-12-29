@@ -149,6 +149,7 @@ export function makeFakes() {
   const screenshotModule = group('', {
     beginBatch: () => {},
     endBatch: () => {},
+    endAllBatches: () => {},
     cacheImage: () => `pic_${++state.imageSeq}`,
     screenshot: async () => ({ base64: 'SHOTB64', format: 'jpeg', width: 640, height: 480, frameWidth: 1280, frameHeight: 960 }),
     zoom: async () => ({ base64: 'ZOOMB64', format: 'png', width: 321, height: 123 }),
@@ -185,9 +186,6 @@ export function makeFakes() {
   }
 
   const indicatorModule = group('', {
-    abortCalls: (sid?: string) => {
-      for (const c of state.calls) if (sid === undefined || c.sessionId === sid) c.controller.abort()
-    },
     pointIndicator: nothing,
     withIndicatorHidden: async (_tabId: number, fn: Fn, _point?: number[]) => fn(),
     trackCall: (sessionId: string, tabId: number | undefined) => {

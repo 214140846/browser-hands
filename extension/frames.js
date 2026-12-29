@@ -18,9 +18,9 @@ export function parseRef(ref) {
 const call = (o, a, until) => (Date.now() > until ? null : (window.__jevScan?.[o](...a) ?? null))
 
 // 在指定 frame 里调页内函数；没注入（刷新过或第一次读）才注入 page-scan.js，之后复用
-export async function inPage(tabId, op, args, frameId = 0) {
+export async function inPage(tabId, op, args, frameId = 0, ms = INJECT_TIMEOUT_MS) {
   const target = { tabId, frameIds: [frameId] }
-  const end = Date.now() + INJECT_TIMEOUT_MS // 几次注入合起来的上限
+  const end = Date.now() + ms // 几次注入合起来的上限
   const left = () => Math.max(1, end - Date.now())
   const run = () =>
     inject({ target, func: call, args: (until) => [op, args, until] }, left()).catch((e) => {
@@ -39,9 +39,9 @@ export async function inPage(tabId, op, args, frameId = 0) {
 
 // 带 frame 前缀的编号 → 在对应 frame 里调页内函数，第一个参数换成 frame 内的本地编号
 // 例：callOnRef(tabId, 'f2:ref_5', 'formInput', [value])  →  在 frame 2 里执行 window.__jevScan.formInput('ref_5', value)
-export function callOnRef(tabId, ref, op, args = []) {
+export function callOnRef(tabId, ref, op, args = [], ms) {
   const p = parseRef(ref)
-  return inPage(tabId, op, [p.ref, ...args], p.frameId)
+  return inPage(tabId, op, [p.ref, ...args], p.frameId, ms)
 }
 
 const ALL_FRAMES_MS = 8000

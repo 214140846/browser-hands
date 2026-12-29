@@ -460,7 +460,7 @@ async function runOne(name: string, args: any): Promise<Result> {
   return withBrowser(name, args, async (c, info) => {
     const out = await def.run(c, args)
     let text = out.text
-    if (out.tabs) text += `${text ? '\n\n' : ''}${await (text ? tabBlockOrNote : tabBlock)(c, out.tabs.exec)}`
+    if (out.tabs) text += `${text ? '\n\n' : ''}${await (name === 'tabs_context_mcp' ? tabBlock : tabBlockOrNote)(c, out.tabs.exec)}`
     const warn = [versionWarning(info), name === 'tabs_context_mcp' ? staleExtensionHint(info) : ''].filter(Boolean).join('\n\n')
     const body = polish(text, noTrunc) + (warn ? `\n\n${sanitizeText(warn)}` : '')
     const pieces: Piece[] = [T(body)]

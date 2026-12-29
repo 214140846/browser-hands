@@ -279,6 +279,8 @@ export function reopen(s) {
 
 export function joinGroup(s, tabId) {
   return serial(s, async () => {
+    // 等到它入组时会话已经结束：没人再会关它，现在就关掉
+    if (sessions.get(s.id) !== s) return void (await api.tabs.remove(tabId).catch(() => {}))
     if (!listed(s)) {
       await groupInto(s, { tabIds: [tabId], groupId: s.groupId })
       if (!listed(s)) return
@@ -301,8 +303,9 @@ export async function admit(s, tabId) {
 
 export const resolveTabId = (params, s) => params.tabId ?? s.mainTabId
 
+// 会话要负责关掉的标签。组模式下还没有组时，主标签可能已经开出来、只是没进成组
 const sessionTabs = async (s) =>
-  listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? api.tabs.query({ groupId: s.groupId }) : []
+  listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? api.tabs.query({ groupId: s.groupId }) : aliveTabs([s.mainTabId])
 
 // 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
 // 窗口关了在 Windows / Linux 上可能让整个浏览器退出
@@ -341,15 +344,19 @@ export async function closeSession(sessionId) {
   clearTimeout(s.timer)
   s.running = 0
   // 列不出标签（浏览器没回话）：照样结束会话。清单模式按记着的编号关；组模式保留登记，留给下次启动的孤儿清理
-  const found = await sessionTabs(s).catch(() => null)
-  const tabs = found ?? (s.tabIds ?? []).map((id) => ({ id, windowId: s.windowId }))
-  const ids = tabs.map((t) => t.id)
+  const list = async () => {
+    const found = await sessionTabs(s).catch(() => null)
+    return { found, tabs: found ?? (s.tabIds ?? []).map((id) => ({ id, windowId: s.windowId })) }
+  }
+  const ids = (await list()).tabs.map((t) => t.id)
   for (const h of sessionClosedHooks) {
     try {
       await h(ids, sessionId)
     } catch {}
   }
   await serial(s, async () => {
+    // 排到自己时再列一次：前面排着的可能正在开标签，刚才还没有它
+    const { found, tabs } = await list()
     sessions.delete(sessionId)
     await serial(closing, () => closeTabs(tabs))
     if (found) await forget(s)

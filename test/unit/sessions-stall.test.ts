@@ -42,7 +42,7 @@ const chrome: any = {
 ;(globalThis as any).chrome = chrome
 const { setBrowser } = (await import('../../extension/browser.js')) as any
 await setBrowser('chrome')
-const { admit, beginCall, closeGroup, endCall, closeSession, listTabs, setTask, sweepOrphans } = (await import('../../extension/sessions.js')) as any
+const { admit, beginCall, closeGroup, endCall, closeSession, joinGroup, listTabs, setTask, sweepOrphans } = (await import('../../extension/sessions.js')) as any
 const timed = async (p: Promise<any>) => { const t = Date.now(); const v = await p; return { v, ms: Date.now() - t } }
 
 beforeEach(() => {
@@ -124,3 +124,36 @@ test('网页弹出新标签时查「谁打开的」没回话：再问一次，�
   await p
   await admit(s, child.id)
 }, 30000)
+
+// 下面几条：浏览器慢的时候，会话开出来的标签也不能没人关
+test('标签还没开出来，会话就结束了：开出来之后照样关掉', async () => {
+  const before = new Set(tabs.keys())
+  const create = chrome.tabs.create
+  chrome.tabs.create = async (a: any) => (await Bun.sleep(200), create(a))
+  try {
+    const call = beginCall('A').catch(() => {})
+    await Bun.sleep(20)
+    await closeSession('A')
+    await call
+  } finally { chrome.tabs.create = create }
+  await Bun.sleep(20)
+  expect([...tabs.keys()].filter((id) => !before.has(id))).toEqual([])
+}, 14000)
+test('标签开出来了，没进组就失败：会话结束时照样关掉', async () => {
+  const before = new Set(tabs.keys())
+  stalled.group = () => (stalled.tabs = true) // 分组不回话，接着查标签也不回话
+  expect(await beginCall('A').then(() => 'ok', (e: any) => e.code)).toBe('browser_timeout')
+  stalled.tabs = false
+  expect([...tabs.keys()].filter((id) => !before.has(id)).length).toBe(1)
+  await closeSession('A')
+  expect([...tabs.keys()].filter((id) => !before.has(id))).toEqual([])
+}, 30000)
+test('会话结束之后才来入组的标签：关掉，不另建一个没人管的组', async () => {
+  const s = await beginCall('A')
+  await closeSession('A')
+  const late = await chrome.tabs.create({ windowId: 1 })
+  const n = groups.size
+  await joinGroup(s, late.id).catch(() => {})
+  expect(tabs.has(late.id)).toBe(false)
+  expect(groups.size).toBe(n)
+}, 14000)

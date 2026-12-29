@@ -59,6 +59,8 @@ export function endBatch(session = '') {
   batches.delete(session)
 }
 
+export const endAllBatches = () => [...batches.keys()].forEach((k) => endBatch(k))
+
 export function setContext(tabId, ctx, session = '') {
   const c = { viewportWidth: ctx.viewportWidth, viewportHeight: ctx.viewportHeight, screenshotWidth: ctx.screenshotWidth, screenshotHeight: ctx.screenshotHeight }
   ;(batches.get(session) ?? contexts).set(tabId, c)

@@ -147,10 +147,10 @@ export function hover(tabId, x, y) {
   return route(() => mouseEvent(tabId, 'mouseMoved', x, y, { buttons: 0 }), () => domHover(tabId, x, y))
 }
 
-export function wheel(tabId, x, y, deltaX, deltaY) {
+export function wheel(tabId, x, y, deltaX, deltaY, signal) {
   return route(
     () => mouseEvent(tabId, 'mouseWheel', x, y, { deltaX, deltaY }),
-    () => domWheel(tabId, x, y, deltaX, deltaY),
+    () => domWheel(tabId, x, y, deltaX, deltaY, signal),
   )
 }
 
@@ -216,7 +216,7 @@ export function type(tabId, text, signal) {
         await pressKey(tabId, def, shift ? 8 : 0)
       }
     },
-    () => domText(tabId, text),
+    () => domText(tabId, text, signal),
   )
 }
 
@@ -239,7 +239,7 @@ function parseChord(chord) {
   return { mask, def }
 }
 
-export function key(tabId, chord) {
+export function key(tabId, chord, signal) {
   return route(
     async () => {
       if (!chord.includes('+')) {
@@ -254,7 +254,7 @@ export function key(tabId, chord) {
       }
       return pressKey(tabId, def, mask, commands)
     },
-    () => domKey(tabId, chord),
+    () => domKey(tabId, chord, signal),
   )
 }
 

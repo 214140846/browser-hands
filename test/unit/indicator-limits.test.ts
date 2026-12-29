@@ -8,7 +8,7 @@ let answer: (d: any) => Promise<any> = async () => [{ result: true }]
   scripting: { executeScript: (d: any) => (scripts.push(d), answer(d)) },
 }
 mock.module('../../extension/sessions.js', () => ({ listSessions: async () => [] }))
-const { abortCalls, trackCall, withIndicatorHidden } = (await import('../../extension/indicator.js')) as any
+const { trackCall, withIndicatorHidden } = (await import('../../extension/indicator.js')) as any
 
 test('注入不等页面加载完成（默认会等，加载不完的页面上就永不返回）', async () => {
   const call = trackCall('S', 1)
@@ -25,11 +25,25 @@ test('页面不应答：动作照常执行并返回结果', async () => {
   expect(Date.now() - t).toBeLessThan(3500)
   call.done()
 }, 6000)
-test('abortCalls：只中止指定会话；不给会话时全部中止', () => {
-  const [a, b] = [trackCall('A'), trackCall('B')]
-  abortCalls('A')
-  expect([a.signal.aborted, b.signal.aborted]).toEqual([true, false])
-  abortCalls()
-  expect(b.signal.aborted).toBe(true)
-  a.done(); b.done()
+test('隐藏命令迟到才生效：之后照样恢复，Stop 按钮不会一直不见', async () => {
+  const ops: string[] = []
+  answer = async (d: any) => { const op = d.args?.[0]; if (op === 'suppress') await Bun.sleep(1700); ops.push(op); return [{ result: true }] }
+  const call = trackCall('S', 3)
+  await Bun.sleep(10)
+  ops.length = 0
+  await withIndicatorHidden(3, async () => {})
+  await Bun.sleep(400)
+  expect(ops).toContain('suppress')
+  expect(ops).toContain('restore')
+  call.done()
+}, 6000)
+test('页面里没有指示器：不多发一次恢复', async () => {
+  const ops: string[] = []
+  answer = async (d: any) => (ops.push(d.args?.[0]), [{ result: null }])
+  const call = trackCall('S', 4)
+  await Bun.sleep(10)
+  ops.length = 0
+  await withIndicatorHidden(4, async () => {})
+  expect(ops).toEqual(['suppress'])
+  call.done()
 })

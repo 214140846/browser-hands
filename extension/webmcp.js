@@ -4,7 +4,7 @@ import { resolveTabId } from './sessions.js'
 import { filterValue } from './page-tools.js'
 import { isAttached, withDebugger, send, onDebuggerEvent } from './debugger.js'
 import { checkAbort } from './abort.js'
-import { inject } from './inject.js'
+import { inject, timeLeft } from './inject.js'
 import { api } from './limits.js'
 
 const MAX_OUTPUT = 51200
@@ -421,7 +421,7 @@ export async function webmcpCall(params, s, g, signal) {
         func: execInMain,
         args: (until) => [target.name, args ?? {}, target.source, until],
       },
-      EXEC_MS,
+      timeLeft(signal, EXEC_MS),
     )
     execRes = r?.result
   } catch (e) {

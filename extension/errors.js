@@ -46,7 +46,7 @@ const HINTS = {
   blocked_by_other_extension: 'This page is protected by another extension and cannot be controlled.',
   cdp_timeout: 'The page may be unresponsive. Read it before you repeat anything: the action may have taken effect. If it stays unresponsive, reload it with navigate.',
   browser_timeout: 'The browser itself did not answer. Read the page before you repeat anything, then retry. If it keeps happening, ask the user to restart the browser.',
-  call_timeout: 'The action was stopped, and nothing more will be sent for it. Read the page to see what already took effect, then do only what is still needed.',
+  call_timeout: 'Read the page to see what already took effect, then do only what is still needed.',
   call_expired: 'The extension was busy or asleep. Nothing happened, so it is safe to send the call again.',
   tab_discarded: 'The browser unloaded this background tab to save memory. Reload it with navigate, then read the page again: old refs and coordinates no longer work.',
   input_invalid: 'Invalid input value. Fix it using the format or options given in the error.',

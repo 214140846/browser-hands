@@ -9,6 +9,12 @@ const WAKE_AFTER_MS = 1500 // 正常页面几十毫秒就回；这么久没回�
 let wake = (_tabId, finish) => finish()
 export const setWaker = (fn) => void (wake = fn)
 
+// 整次调用的截止时刻跟着它的 signal 走。注入会改页面的脚本时，用 timeLeft 算这份脚本最多还能等多久：
+// 整次调用已经报错之后，页面才醒过来的，不能再补做
+const deadlines = new WeakMap()
+export const setDeadline = (signal, until) => void deadlines.set(signal, until)
+export const timeLeft = (signal, ms = INJECT_TIMEOUT_MS) => Math.max(1, Math.min(ms, (deadlines.get(signal) ?? Infinity) - Date.now()))
+
 /**
  * 参数同 chrome.scripting.executeScript，另外：
  * args 可以是函数 (until) => 参数数组。until 是放弃等待的时刻（毫秒时间戳），有副作用的页内函数拿它判断自己是不是迟到了。

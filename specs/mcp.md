@@ -270,11 +270,11 @@
 | 没给 `ms` | 上限为 `callLimitMs(method, params) + SERVER_GRACE_MS`（`specs/limits.md`）；`Infinity` 时不限 |
 | 到时没有回复 | reject `no_reply: …`，说明动作可能已经生效、先读页面再重复。这条连接上的其他请求不受影响 |
 | 有上限的请求 | 请求里带 `expiresAt`（server 放弃等待的时刻，毫秒时间戳）。插件过了这个时刻才收到就拒绝执行 |
-| 等待中连接断开 | 所有在等的请求立即 reject `browser_gone: …` |
-| 连接已断开之后再调用 | 立即 reject `browser_gone: …`。往断开的连接写不会报错，不拦就会一直等 |
+| 等待中连接断开 | 所有在等的请求立即 reject `browser_gone: …`，说明动作可能已经生效（含 `may or may not have happened`） |
+| 连接已断开之后再调用 | 立即 reject `browser_gone: …`，说明什么都没发出去。往断开的连接写不会报错，不拦就会一直等 |
 | 握手 `hello` | 5 秒 |
 
-独立调用：动作已经做完，只是之后列不出标签 → 照常返回动作的结果，标签块换成 `[Tab context] not available: <原因>`。报成失败会让代理把同一个动作再做一遍。只返回标签块的工具（`tabs_context_mcp`）仍报错。
+独立调用：动作已经做完，只是之后列不出标签 → 照常返回动作的结果，标签块换成 `[Tab context] not available: <原因>`。报成失败会让代理把同一个动作再做一遍。动作返回空串时也一样。只返回标签块的工具（`tabs_context_mcp`）仍报错。
 
 ## 9. 浏览器管理三工具
 

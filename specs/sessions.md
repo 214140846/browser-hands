@@ -36,7 +36,7 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 |---|---|---|
 | `endCall` | `session` | `void` |
 | `listTabs` | `session` | `Promise<Tab[]>`：本会话的标签 |
-| `joinGroup` | `session, tabId: number` | `Promise<unknown>`：组模式入组；清单模式记进 `tabIds` |
+| `joinGroup` | `session, tabId: number` | `Promise<unknown>`：组模式入组；清单模式记进 `tabIds`。轮到它时会话已经结束：关掉这个标签，不建组 |
 | `admit` | `session, tabId: number` | `Promise<void>`：不属于本会话时 reject，`code: 'tab_outside_group'` |
 | `tracksTabIds` | `session` | `boolean`：是否清单模式 |
 | `beginCall` | `sessionId: string, { lazy?: boolean }` | `Promise<session>`：保证主标签存在（组模式还保证组存在）；`lazy` 时例外见第 5 节 |
@@ -93,7 +93,7 @@ Arc 走清单模式的原因：Arc 有 `chrome.tabGroups`，但 `chrome.tabs.gro
 
 | 导出 | 时机 | 行为 |
 |---|---|---|
-| `closeSession(id)` | MCP 断开（host 发 `session_closed`） | 先用会话当前的标签 id 跑 `sessionClosedHooks`（此时标签还在），再在队列里删掉会话、关掉它的全部标签（组模式：组里的标签；清单模式：`tabIds` 里还开着的），撤销登记（第 7 节），存盘。会话不存在时返回 `{}`，什么都不做 |
+| `closeSession(id)` | MCP 断开（host 发 `session_closed`） | 先用会话当前的标签 id 跑 `sessionClosedHooks`（此时标签还在），再在队列里重新列一次标签（排在前面的可能刚开出新标签），删掉会话、关掉它的全部标签（组模式：组里的标签，还没有组时是没进成组的主标签；清单模式：`tabIds` 里还开着的），撤销登记（第 7 节），存盘。会话不存在时返回 `{}`，什么都不做 |
 | `closeGroup(id)` | agent 调 `tabs_close_group` | 在队列里关掉会话的全部标签，撤销登记，按第 5 节置为空会话（会话保留），存盘；返回 `{ closedTabIds }`。会话不存在时返回 `{ closedTabIds: [] }`。不跑 `sessionClosedHooks` |
 
 关标签时保住窗口：某个窗口里的标签会被全部关掉时，先在该窗口开一个普通新标签页（`chrome.tabs.create({ windowId, active: true })`，不入组），再关。原因：窗口关掉在 Windows / Linux 上可能让整个浏览器退出。单个标签关失败（已被关）忽略。

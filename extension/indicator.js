@@ -43,24 +43,26 @@ export const pointIndicator = (tabId, x, y, waitMs = 0) => {
 }
 export { CURSOR_WAIT_MS }
 
-// 只对页面里已有指示器的标签生效（不会为了隐藏而注入脚本）；返回是否真的隐藏了
+// 只对页面里已有指示器的标签生效（不会为了隐藏而注入脚本）；返回做成了没有，'late' = 页面还没回应，之后可能才生效
 async function inPageIfPresent(tabId, op, args = []) {
   try {
     const [r] = await invoke(tabId, op, args)
     return r?.result != null
-  } catch {
-    return false // 受保护页面 / 标签已关 / 页面没回应
+  } catch (e) {
+    return e?.code === 'browser_timeout' ? 'late' : false // false：受保护页面 / 标签已关
   }
 }
 
 // 隐藏 → 睡 50ms → 执行 → 立即恢复。point 为点击目标（视口整数坐标）。没有在跑的调用或页面没有指示器时直接执行
 export async function withIndicatorHidden(tabId, fn, point) {
   const hidden = tabId !== undefined && busy(tabId) && (await inPageIfPresent(tabId, 'suppress', [point ?? null]))
-  if (hidden) await new Promise((r) => setTimeout(r, SETTLE_MS))
+  if (hidden === true) await new Promise((r) => setTimeout(r, SETTLE_MS))
   try {
     return await fn()
   } finally {
-    if (hidden) await inPageIfPresent(tabId, 'restore')
+    // 迟到的隐藏也要跟一个恢复，不然 Stop 按钮会一直不见；但不等它
+    const restored = hidden && inPageIfPresent(tabId, 'restore')
+    if (hidden === true) await restored
   }
 }
 
@@ -95,11 +97,6 @@ export function trackCall(sessionId, tabId) {
       )
     },
   }
-}
-
-// 没人在等结果了（会话断开；sessionId 缺省 = 整条连接断开）：中止还在做的动作，免得事后才点下去
-export function abortCalls(sessionId) {
-  for (const c of calls) if (sessionId === undefined || c.sessionId === sessionId) c.abort()
 }
 
 // tabId 缺省 = 全部；返回被停掉的调用数

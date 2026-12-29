@@ -3,9 +3,10 @@
 import { redactUrl, redactTitle } from './redact.js'
 import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
-import { abortCalls, CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
+import { CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
 import { api, callLimitMs, createTab, limited, makeTrail } from './limits.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
+import { setDeadline, timeLeft } from './inject.js'
 import { navigate as navigateTab } from './navigate.js'
 import { observe } from './observe.js'
 import { recordAction, gifCreator } from './gif-recorder.js'
@@ -20,7 +21,7 @@ import {
   newTabNote,
 } from './background-tab.js'
 import { parseRef, prefixRefs, scanAll, inPage, callOnRef, locateRef } from './frames.js'
-import { toViewport, screenshot, zoom, cacheImage, beginBatch, endBatch } from './screenshot.js'
+import { toViewport, screenshot, zoom, cacheImage, beginBatch, endAllBatches, endBatch } from './screenshot.js'
 import { readConsole, readNetwork } from './logs.js'
 import { findAi } from './find-ai.js'
 import { javascriptTool, fileUpload, uploadImage, resizeWindow, uploadStash } from './page-tools.js'
@@ -271,7 +272,7 @@ async function formInput(params, s, g, signal) {
   if (!ref || value === undefined || value === null) throw invalid('form_input needs a non-empty "ref" and a "value"')
   await g.check('form_input')
   checkAbort(signal)
-  const res = await callOnRef(tabId, ref, 'formInput', [value])
+  const res = await callOnRef(tabId, ref, 'formInput', [value], timeLeft(signal))
   if (res.error) throw pageError(res, res.errorCode)
   return { tabId, output: res.output }
 }
@@ -332,6 +333,7 @@ const keyAction = async (c) => {
   const refresh = keys.length === 1 ? REFRESH_KEYS.get(keys[0].toLowerCase()) : undefined
   if (refresh !== undefined) {
     await c.recheck('key')
+    checkAbort(c.signal)
     await api.tabs.reload(c.tabId, { bypassCache: refresh })
     return { output: `reload | ${keys[0]}` }
   }
@@ -345,7 +347,7 @@ const keyAction = async (c) => {
       for (const k of keys) {
         checkAbort(c.signal)
         c.trail.input = 'sending'
-        await pressKey(c.tabId, k)
+        await pressKey(c.tabId, k, c.signal)
       }
     }
   })
@@ -378,10 +380,10 @@ const scrollAction = async (c) => {
       timer = setTimeout(() => reject(new Error('wheel did not respond')), WHEEL_FALLBACK_MS)
     })
     try {
-      await Promise.race([Promise.resolve().then(() => wheel(c.tabId, x, y, dx, dy)), timeout])
+      await Promise.race([Promise.resolve().then(() => wheel(c.tabId, x, y, dx, dy, c.signal)), timeout])
     } catch {
       checkAbort(c.signal) // 被 Stop 或弹窗打断的滚动不补滚
-      await inPage(c.tabId, 'scrollFallback', [x, y, dx, dy])
+      await inPage(c.tabId, 'scrollFallback', [x, y, dx, dy], 0, timeLeft(c.signal))
     } finally {
       clearTimeout(timer)
     }
@@ -512,7 +514,10 @@ async function tabsCreate(_params, s) {
   // 会话的标签已全关（组已消失）：新开的标签就是新组的主标签
   if (!(await listTabs(s)).length) return { tabId: await reopen(s), title: '', url: 'about:blank' }
   const tab = await createTab({ windowId: s.windowId, active: false, url: 'about:blank' })
-  await joinGroup(s, tab.id)
+  await joinGroup(s, tab.id).catch((e) => {
+    api.tabs.remove(tab.id).catch(() => {}) // 没进组的标签不归任何会话，会一直留在用户的标签栏里
+    throw e
+  })
   return { tabId: tab.id, title: '', url: 'about:blank' }
 }
 
@@ -580,13 +585,27 @@ const NEVER_EXPIRES = new Set(['session_closed', 'batch_end', 'jev_task_release'
 
 /** 和 host 的连接断了：没人在等结果，中止所有进行中的动作，放掉任务守卫 */
 export function dropConnection() {
-  abortCalls()
+  abandon()
+  endAllBatches() // batch_end 不会来了
   for (const [id, t] of [...tasks]) {
     tasks.delete(id)
     t.release()
   }
   stoppedSessions.clear() // 上面的中止不是用户点的 Stop，重连后同一个会话还要能用
 }
+
+const running = new Set() // 进行中的调用 { sessionId, trail }，从收到的那一刻算起，包括还在准备标签组的
+// 没人在等结果了（会话结束；sessionId 缺省 = 整条连接断开）：停下还在做的，免得事后才点下去
+function abandon(sessionId) {
+  for (const { sessionId: sid, trail } of running) {
+    if (sessionId !== undefined && sid !== sessionId) continue
+    trail.over = true
+    trail.abort()
+  }
+}
+
+// 中止不了的：页面里已经跑起来的脚本、已经开始关的标签组
+const UNSTOPPABLE = new Set(['javascript_tool', 'webmcp_call', 'tabs_close_group'])
 
 // 每次调用都在限定时间内给出结果或错误；到时就中止动作，之后不再发任何输入。
 // expiresAt：server 放弃等待的时刻。扩展卡过一阵、恢复后才收到的调用直接拒绝，不能补做
@@ -597,7 +616,10 @@ export async function handle(method, params, sessionId, expiresAt) {
   // 收到时已经过去一段时间：做不过 server 放弃等待的时刻
   const ms = Math.min(callLimitMs(method, params), typeof expiresAt === 'number' ? Math.max(1, expiresAt - Date.now()) : Infinity)
   const trail = makeTrail()
-  const job = dispatch(method, params, sessionId, trail)
+  trail.until = Date.now() + ms
+  const entry = { sessionId, trail }
+  running.add(entry)
+  const job = dispatch(method, params, sessionId, trail).finally(() => running.delete(entry))
   if (!Number.isFinite(ms)) return job
   job.catch(() => {}) // 超时之后它才失败时，不留未处理的拒绝
   let timer
@@ -606,7 +628,8 @@ export async function handle(method, params, sessionId, expiresAt) {
       trail.over = true
       trail.abort()
       const what = method === 'computer' && params.action ? `${method} ${params.action}` : method
-      reject(fail('call_timeout', `${what} did not finish within ${ms} ms and was stopped. ${trail.text()}`.trim()))
+      const state = UNSTOPPABLE.has(method) ? '. What it already started may still finish.' : ' and was stopped.'
+      reject(fail('call_timeout', `${what} did not finish within ${ms} ms${state} ${trail.text()}`.trim()))
     }, ms)
   })
   return Promise.race([job, late]).finally(() => clearTimeout(timer))
@@ -614,7 +637,7 @@ export async function handle(method, params, sessionId, expiresAt) {
 
 async function dispatch(method, params, sessionId, trail) {
   if (method === 'session_closed') {
-    abortCalls(sessionId)
+    abandon(sessionId)
     dropSessionState(sessionId)
     return closeSession(sessionId)
   }
@@ -635,6 +658,7 @@ async function dispatch(method, params, sessionId, trail) {
     if (trail.over) throw stoppedError()
     const call = trackCall(sessionId, tab)
     trail.abort = call.abort
+    setDeadline(call.signal, trail.until)
     try {
       call.stopped.catch(() => {})
       const start = async () => {

@@ -843,6 +843,14 @@ describe('browser_batch', () => {
       expect(text(r)).toContain('[Tab context] not available')
     }
   })
+  test('动作做完、返回空串，只是列不出标签：也算成功', async () => {
+    S.replies.set('javascript_tool', { output: '', tabId: 1 })
+    S.replies.set('tabs_context_mcp', new Error('no_reply: list'))
+    const r = await call('javascript_tool', { action: 'javascript_exec', text: 'save(); ""', tabId: 1 })
+    expect(r.isError).toBeFalsy()
+    expect(text(r)).toContain('[Tab context] not available')
+    expect((await call('tabs_context_mcp')).isError).toBe(true) // 要的就是标签列表：列不出来才算失败
+  })
   test('最后一项出错：未执行数为 0', async () => {
     S.replies.set('navigate', new Error('page_loading: busy'))
     const r = await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 })] })

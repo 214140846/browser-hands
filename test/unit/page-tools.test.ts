@@ -433,6 +433,14 @@ describe('resizeWindow', () => {
     f.state.tabs.set(TAB, { windowId: 3, active: true })
     expect((await resizeWindow(size)).output).not.toContain('innerWidth')
   })
+  test('读标签期间已被中止：不改窗口', async () => {
+    tab(3)
+    const c = new AbortController()
+    const p = caught(resizeWindow({ width: 900, height: 700, tabId: TAB }, c.signal))
+    c.abort()
+    expect((await p).code).toBe('stopped')
+    expect(f.state.windowUpdates).toHaveLength(0)
+  })
   test('窗口到不了要求的宽度 → resize_not_applied，含实际宽度，不报成功', async () => {
     tab(3)
     f.state.actualWidth = 1710

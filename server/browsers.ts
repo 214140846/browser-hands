@@ -10,7 +10,8 @@ import { HOST_NAME, nativeHostDirs, socketDir } from './paths'
 export type HelloInfo = { profileId: string; profileName: string; email?: string; platform?: string; extensionVersion: string; protocolVersion: number }
 
 const HELLO_MS = 5000
-const gone = () => new Error('browser_gone: connection to the browser was lost')
+// 发出之后才断线的，动作可能已经生效；连接早就断了的，什么都没发出去。两种要说清楚，免得代理重复做一遍
+const gone = (sent: boolean) => new Error(`browser_gone: the connection to the browser was lost${sent ? ' while waiting for the result. The action may or may not have happened, so read the page before you repeat it.' : ' before this was sent, so nothing was run.'}`)
 
 export class Conn {
   private buf = ''
@@ -37,7 +38,7 @@ export class Conn {
     const fail = () => {
       this.closed = true
       this.onClose?.()
-      for (const w of this.waiting.values()) w.reject(gone())
+      for (const w of this.waiting.values()) w.reject(gone(true))
       this.waiting.clear()
     }
     sock.on('close', fail)
@@ -46,7 +47,7 @@ export class Conn {
   // 每个请求都有时限，比插件自己的时限略长：正常情况由插件说明卡在哪一步，这里只兜底插件整个不回话。
   // expiresAt 让插件拒绝过期才收到的请求：我们已经报错，它不能事后再点下去
   call(method: string, params: unknown = {}, sessionId?: string, ms = callLimitMs(method, params as any) + SERVER_GRACE_MS): Promise<any> {
-    if (this.closed) return Promise.reject(gone()) // 往断开的连接写不会报错，也永远等不到回复
+    if (this.closed) return Promise.reject(gone(false)) // 往断开的连接写不会报错，也永远等不到回复
     const id = this.nextId++
     const limited = Number.isFinite(ms)
     return new Promise((resolve, reject) => {

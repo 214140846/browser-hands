@@ -33,7 +33,7 @@ let oversizeLocalAt: number | undefined
 }
 const mod = await import('../../extension/screenshot.js')
 const { sessionClosedHooks } = fake.sessionsModule
-const { targetSize, beginBatch, endBatch, setContext, getContext, toViewport, cacheImage, getImage, recheckBeforeCapture, imageSize, screenshot, zoom } = mod as any
+const { targetSize, beginBatch, endAllBatches, endBatch, setContext, getContext, toViewport, cacheImage, getImage, recheckBeforeCapture, imageSize, screenshot, zoom } = mod as any
 
 const EDGE = 1568 // 长边上限
 const TILE = 28 // 切块边长
@@ -62,7 +62,7 @@ beforeEach(() => {
 describe('导出面', () => {
   test('导出清单冻结', () => {
     expect(Object.keys(mod).sort()).toEqual(
-      ['beginBatch', 'cacheImage', 'endBatch', 'getContext', 'getImage', 'imageSize', 'recheckBeforeCapture', 'screenshot', 'setContext', 'targetSize', 'toViewport', 'zoom'].sort(),
+      ['beginBatch', 'cacheImage', 'endAllBatches', 'endBatch', 'getContext', 'getImage', 'imageSize', 'recheckBeforeCapture', 'screenshot', 'setContext', 'targetSize', 'toViewport', 'zoom'].sort(),
     )
   })
   test('全局测试钩子暴露批次与上下文四个函数', () => {
@@ -128,6 +128,14 @@ describe('坐标上下文与批次', () => {
     expect(getContext(t)).toEqual(C2)
     endBatch() // 无批时调用无副作用
     expect(getContext(t)).toEqual(C2)
+  })
+  test('endAllBatches：各会话没结束的批次都结束，之后的截图坐标马上生效', () => {
+    const at = (w: number) => ({ viewportWidth: w, viewportHeight: w, screenshotWidth: 100, screenshotHeight: 100 })
+    for (const [i, sid] of ['S1', 'S2'].entries()) { beginBatch(sid); setContext(500 + i, at(200), sid) }
+    endAllBatches()
+    expect(getContext(500)).toEqual(at(200))
+    setContext(501, at(300), 'S2')
+    expect(getContext(501)).toEqual(at(300))
   })
   test('标签关闭后上下文清掉', () => {
     const t = freshTab()

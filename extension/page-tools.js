@@ -6,6 +6,7 @@ import { getImage, toViewport } from './screenshot.js'
 import { resolveTabId } from './sessions.js'
 import { clearViewport, emulateViewport } from './viewport.js'
 import { checkAbort } from './abort.js'
+import { timeLeft } from './inject.js'
 import { api } from './limits.js'
 
 // 导入副作用：上传上限钩子（字节），端到端测试会在运行中改写
@@ -233,6 +234,7 @@ export async function resizeWindow(p, signal) {
   await clearViewport(tabId)
   const tab = await api.tabs.get(tabId)
   if (tab?.windowId === undefined || tab.windowId === null) throw fail(undefined, `Tab ${tabId} has no window`)
+  checkAbort(signal)
   await api.windows.update(tab.windowId, { width, height })
   const win = await api.windows.get(tab.windowId)
   const actual = `${win.width}x${win.height}`
@@ -328,7 +330,7 @@ export async function fileUpload(p, s, g, signal) {
   const tabId = resolveTabId(p, s)
   if (g) await g.check('file_upload')
   checkAbort(signal)
-  const res = await callOnRef(tabId, p.ref, 'uploadFiles', [payload])
+  const res = await callOnRef(tabId, p.ref, 'uploadFiles', [payload], timeLeft(signal))
   return { tabId, output: pageOutcome(res) }
 }
 
@@ -353,15 +355,15 @@ export async function uploadImage(p, s, g, signal) {
 
   let res
   if (hasRef) {
-    res = await callOnRef(tabId, p.ref, 'uploadFiles', [[file]])
+    res = await callOnRef(tabId, p.ref, 'uploadFiles', [[file]], timeLeft(signal))
     if (res?.errorCode === 'element_unsupported' && res.error) {
       const [x, y] = await locateRef(tabId, p.ref)
       checkAbort(signal)
-      res = await inPage(tabId, 'dropFiles', [x, y, [file], [x, y]], 0)
+      res = await inPage(tabId, 'dropFiles', [x, y, [file], [x, y]], 0, timeLeft(signal))
     }
   } else {
     const [x, y] = toViewport(tabId, p.coordinate, 'upload_image')
-    res = await inPage(tabId, 'dropFiles', [x, y, [file], p.coordinate], 0)
+    res = await inPage(tabId, 'dropFiles', [x, y, [file], p.coordinate], 0, timeLeft(signal))
   }
   return { tabId, output: pageOutcome(res) }
 }

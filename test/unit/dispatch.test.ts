@@ -779,12 +779,12 @@ describe('form_input', () => {
   })
   test.each([[false], [0], ['']])('假值 %p 也是合法 value', async (v) => {
     await H('form_input', { ref: 'ref_1', value: v })
-    expect(first('callOnRef').args).toEqual([100, 'ref_1', 'formInput', [v]])
+    expect(first('callOnRef').args.slice(0, 4)).toEqual([100, 'ref_1', 'formInput', [v]])
   })
   test('成功：先复查，返回 { tabId, output }', async () => {
     const r = await H('form_input', { ref: 'f2:ref_7', value: 'x', tabId: 101 })
     expectChecks(1)
-    expect(first('callOnRef').args).toEqual([101, 'f2:ref_7', 'formInput', ['x']])
+    expect(first('callOnRef').args.slice(0, 4)).toEqual([101, 'f2:ref_7', 'formInput', ['x']])
     expect(r).toEqual({ tabId: 101, output: 'filled' })
   })
   test('页面报错：code 为页面给的码', async () => {
@@ -1129,7 +1129,7 @@ describe('computer：key', () => {
 })
 
 describe('computer：scroll / scroll_to', () => {
-  const wheelArgs = () => first('input.wheel').args
+  const wheelArgs = () => first('input.wheel').args.slice(0, 5)
   test('缺省方向 down、格数 3，每格 100 像素；output 含方向与格数', async () => {
     const r = await C({ action: 'scroll', coordinate: [7, 8] })
     expect(first('toViewport').args.slice(0, 2)).toEqual([100, [7, 8]])
@@ -1462,6 +1462,48 @@ describe('整次调用的时限', () => {
     expect(await guard).toEqual({ released: true })
     delete f.over.locateRef
     expect((await H('computer', { action: 'left_click', coordinate: [1, 2] })).output).toContain('click @ 1,2')
+  })
+  test.each([['连接断开', 'beginCall'], ['连接断开', 'admit'], ['会话结束', 'beginCall'], ['会话结束', 'admit']] as const)('%s时点击还在准备阶段（%s）：之后不会再点下去', async (how, stage) => {
+    const gate = deferred()
+    f.over[stage] = async () => (await gate.promise, { name: 'n', groupId: 31, mainTabId: 100, windowId: 8 })
+    let pressed = 0
+    f.over['input.click'] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    const click = H('computer', { action: 'left_click', coordinate: [1, 2], tabId: 100 }).catch(() => {})
+    await tick()
+    how === '连接断开' ? dropConnection() : await H('session_closed')
+    gate.resolve(undefined)
+    await click
+    expect(pressed).toBe(0)
+  })
+  test('刷新快捷键：查网站时超时，之后不会再刷新', async () => {
+    const gate = deferred()
+    f.over['guard.check'] = async () => void (await gate.promise)
+    expect((await caught(handle('computer', { action: 'key', text: 'cmd+r', tabId: 100 }, SID, soon()))).code).toBe('call_timeout')
+    gate.resolve(undefined)
+    await Bun.sleep(20)
+    expect(f.named('tabs.reload')).toHaveLength(0)
+  })
+  test.each([
+    ['javascript_tool', { action: 'javascript_exec', text: '1' }, 'javascriptTool'],
+    ['webmcp_call', { name: 'x' }, 'webmcpCall'],
+    ['tabs_close_group', {}, 'closeGroup'],
+  ] as const)('%s 停不下来：超时时说它可能还会做完，不说已经停了', async (method, params, label) => {
+    f.over[label] = () => new Promise(() => {})
+    const e = await caught(handle(method, params, SID, soon()))
+    expect(e.code).toBe('call_timeout')
+    expect(e.message).toContain('may still finish')
+    expect(e.message).not.toContain('was stopped')
+  })
+  test('连接断开：没结束的批次一并结束，否则之后的截图坐标一直不生效', () => {
+    dropConnection()
+    expect(f.named('endAllBatches')).toHaveLength(1)
+  })
+  test('新开的标签进不了组：关掉它，不留在用户的标签栏里', async () => {
+    f.over.listTabs = async () => [{ id: 100 }]
+    f.over['tabs.create'] = async () => ({ id: 777, windowId: 8 })
+    f.over.joinGroup = async () => { throw Object.assign(new Error('no answer'), { code: 'browser_timeout' }) }
+    expect((await caught(H('tabs_create_mcp'))).code).toBe('browser_timeout')
+    expect(f.named('tabs.remove').map((e) => e.args[0])).toEqual([777])
   })
   test('scanAll 只拿到主框架：说明哪些没列出来', async () => {
     f.state.frames = [{ frameId: 0, partial: true, result: { pageContent: 'root', viewport: {} } }]
