@@ -11,6 +11,7 @@ const store: any = {}
 const local: any = {}
 let nextId = 10
 let renameStuck = false
+let groupsHidden = false // 查不到组：Dia 的空壳窗口，或浏览器没回话
 let slowQuery = 0 // 查窗口里有哪些标签要多久
 let dragging = false // 用户正在拖标签：浏览器直接退回请求
 let onRemoved: (id: number) => Promise<void>
@@ -61,7 +62,7 @@ const chrome: any = {
   },
   tabGroups: {
     onUpdated: quiet,
-    query: async (q: any) => [...groups.values()].filter((g) => (q.windowId === undefined || g.windowId === q.windowId) && [...tabs.values()].some((t) => t.groupId === g.id)).map((g) => ({ ...g })),
+    query: async (q: any) => [...groups.values()].filter((g) => !groupsHidden && (q.windowId === undefined || g.windowId === q.windowId) && [...tabs.values()].some((t) => t.groupId === g.id)).map((g) => ({ ...g })),
     update: async (id: number, p: any) => (renameStuck ? never() : Object.assign(groups.get(id), p)),
   },
 }
@@ -120,10 +121,11 @@ const restored = (old: number) => [...tabs.values()].some((t: any) => t.was === 
 
 beforeEach(async () => {
   await setBrowser('chrome')
-  renameStuck = dragging = false
+  renameStuck = dragging = groupsHidden = false
   slowQuery = 0
   ;[onRemoved, onDebugger] = listeners
   local.askedToClose = {}
+  local.askedSince = 0 // 一直是会记名单的版本
   tabs.clear()
   groups.clear()
   wins.clear()
@@ -158,6 +160,52 @@ test('tabs_close_mcp 被拒绝过：会话结束时不再关，别的标签照�
   await closeSession(s.id)
   await reload()
   expect([alive(main), alive(unsaved)]).toEqual([false, true])
+})
+test('中途关某个标签被拒，收尾照常关整组：不再关它；指名再关它才关', async () => {
+  const { s, main, unsaved } = await session('mid')
+  expect(await closeOwnTab(s, unsaved)).toBe(false)
+  expect(await closeGroup(s.id)).toEqual({ closedTabIds: [main], openTabIds: [unsaved] })
+  expect(await closeGroup(s.id)).toEqual({ closedTabIds: [], openTabIds: [unsaved] })
+  expect(alive(unsaved)).toBe(true)
+  expect(await closeOwnTab(s, unsaved)).toBe(true)
+})
+test('单独关被拒，关整组，会话结束，重新加载：标签一直留着', async () => {
+  const { s, unsaved } = await session('whole')
+  await closeOwnTab(s, unsaved)
+  await closeGroup(s.id)
+  await closeSession(s.id)
+  await reload()
+  expect(alive(unsaved)).toBe(true)
+})
+test('从不记名单的旧版升级、重新加载：旧版留下的组不知道问没问过，不关；升级后新建的遗留组照关', async () => {
+  const { s, unsaved } = await session('up')
+  clearTimeout(s.timer)
+  tabs.get(unsaved)!.dialog = true // 旧版问过一次，没留下记录
+  delete local.askedToClose
+  delete local.askedSince
+  await new Promise((f) => realTimeout(f, 5))
+  await reload()
+  expect([alive(unsaved), titleOf(unsaved)]).toEqual([true, '❗ up'])
+  expect(ownedKeys()).not.toContain(`up|${s.color}`)
+  await reload()
+  expect(alive(unsaved)).toBe(true)
+  const later = await session('later')
+  clearTimeout(later.s.timer)
+  await reload()
+  expect([alive(later.main), alive(later.unsaved)]).toEqual([false, true]) // 第一次问，页面拒绝
+})
+test('从旧版升级时没查到旧组，之后同名同色的新会话又登记了同一个键：也不关', async () => {
+  const { s, unsaved } = await session('hidden')
+  clearTimeout(s.timer)
+  tabs.get(unsaved)!.dialog = true
+  delete local.askedToClose
+  delete local.askedSince
+  groupsHidden = true
+  await reload()
+  groupsHidden = false
+  local.ownedGroups = { [`hidden|${s.color}`]: Date.now() + 1000 }
+  await reload()
+  expect([alive(unsaved), titleOf(unsaved)]).toEqual([true, '❗ hidden'])
 })
 test('关闭请求还没返回，会话就结束了：不发第二次', async () => {
   const { s, main, unsaved } = await session('inflight')
@@ -200,9 +248,9 @@ test('会话结束时在查窗口，上一次请求恰好这时等满：不发�
 test('整次调用超时、agent 不知道结果就重试：不发第二次，告诉它没关掉；知道了再调才关', async () => {
   const { s, unsaved } = await session('late')
   await closeGroup(s.id, true)
-  expect(await closeGroup(s.id)).toEqual({ closedTabIds: [], openTabIds: [unsaved] })
+  expect(await closeOwnTab(s, unsaved)).toBe(false)
   expect(alive(unsaved)).toBe(true)
-  expect(await closeGroup(s.id)).toEqual({ closedTabIds: [unsaved] })
+  expect(await closeOwnTab(s, unsaved)).toBe(true)
   const two = await session('late2')
   await closeOwnTab(two.s, two.unsaved, true)
   expect(await closeOwnTab(two.s, two.unsaved)).toBe(false)
@@ -295,10 +343,10 @@ test('自己开的窗口、都能关：窗口照样整个关掉', async () => {
   expect((await closeGroup(s.id)).closedTabIds.sort()).toEqual([main, unsaved].sort())
   expect(wins.has(w)).toBe(false)
 })
-test('agent 明确再关一次：照关；会话接着用时恢复正常标题和登记', async () => {
+test('关整组没关掉，agent 指名再关它：照关；会话接着用时恢复正常标题和登记', async () => {
   const { s, unsaved } = await session('again')
   await closeGroup(s.id)
-  expect(await closeGroup(s.id)).toEqual({ closedTabIds: [unsaved] })
+  expect(await closeOwnTab(s, unsaved)).toBe(true)
   await beginCall(s.id)
   endCall(s)
   await setTask(s, 'job')

@@ -50,7 +50,7 @@ Dia 默认走组模式，但有一种情况会让单个会话转成清单模式�
 | `beginCall` | `sessionId: string, { lazy?: boolean, newWindow?: boolean }` | `Promise<session>`：保证主标签存在（组模式还保证组存在）；`lazy` 时例外见第 5 节，`newWindow` 见第 5.1 节 |
 | `setTask` | `session, name: string, byAgent = true` | 见第 4 节「默认名」 |
 | `reopen` | `session` | `Promise<number>`：会话标签已全关时，按首次调用的规则新开主标签（组模式同时建组），返回主标签 id |
-| `closeGroup` | `sessionId: string, known?: Set<number>` | `Promise<{ closedTabIds: number[], openTabIds?: number[] }>`：关掉会话的全部标签，会话保留（第 6 节） |
+| `closeGroup` | `sessionId: string` | `Promise<{ closedTabIds: number[], openTabIds?: number[] }>`：关掉会话的全部标签，会话保留（第 6 节） |
 | `closeOwnTab` | `session, tabId: number, known?: Set<number>` | `Promise<boolean>`：关掉会话的一个标签，返回关掉没有（6.1）；浏览器直接退回请求时抛原错误 |
 | `knownOpen` | 无 | `Set<number>`，同步：agent 此刻知道哪些标签没关掉（6.1） |
 | `tellOpen` | `tabIds: number[]` | 无，同步：「没关掉」的结果已经回给 agent（6.1） |
@@ -137,18 +137,19 @@ Dia 默认走组模式，但有一种情况会让单个会话转成清单模式�
 | 调试器挂着，`navigate.js` 已替页面拒绝离开（`specs/navigate.md` 第 5 节）；或用户点了「取消」 | 重新弹框，还是关不掉 |
 | 一直没人应答 | `tabs.remove` 直接关掉标签，未保存的内容丢失，找不回来 |
 
-所以关标签只走 `closeTab` 一个口子：**发请求之前**先把编号记进 `asked`（`storage.local` 的 `askedToClose`，值 = agent 知不知道它没关掉），标签消失才划掉。先记后发，请求还没返回时会话结束、扩展重新加载，也认得出已经问过。拦截写在 `closeTab` 里面：问过又不允许再问时，只看标签还在不在，不发请求。例外只有刚开出来就不要的空白标签和窗口（`limits.js` 的 `createTab` / `createWindow`、`tabs_create_mcp` 入组失败）。
+所以关标签只走 `closeTab` 一个口子：**发请求之前**先把编号记进 `asked`（`storage.local` 的 `askedToClose`，值 = agent 知不知道它没关掉），标签消失才划掉。先记后发，请求还没返回时会话结束、扩展重新加载，也认得出已经问过。拦截写在 `closeTab` 里面：问过、又没有传 `again: true` 时，只看标签还在不在，不发请求。例外只有刚开出来就不要的空白标签和窗口（`limits.js` 的 `createTab` / `createWindow`、`tabs_create_mcp` 入组失败）。
 
 | 规则 | 说明 |
 |---|---|
 | 一次收尾里每个标签只发一个请求 | `windows.remove` 之后不能再 `tabs.remove` 同一个标签。自己开的窗口里有多个标签时，先逐个关掉其他的，只剩最后一个时才整窗关，并等到它消失（最多 `API_LIMIT_MS`）；`windows.remove` 直接报错才改用 `tabs.remove`。问过的标签不能靠关窗口再关：框已经开着，`windows.remove` 对它不起作用 |
-| 自动收尾跳过问过的 | 会话结束、孤儿清理、会话结束后才来入组的标签。没问过的照常问一次 |
-| agent 明确再关才问第二次 | `tabs_close_group` / `tabs_close_mcp` 只对「收到调用那一刻 agent 已经知道没关掉」的再发请求。`dispatch.js` 收到调用时就拍下 `knownOpen()`；「没关掉」的结果确实回给 agent 之后才 `tellOpen`，超时、被停止或连接断开的不算。其他问过的不发，直接报还开着 |
+| 收尾跳过问过的 | 会话结束、孤儿清理、会话结束后才来入组的标签，以及 `tabs_close_group`：agent 收尾照常要关整组，不等于要丢掉内容。没问过的照常问一次 |
+| agent 指名再关才问第二次 | 只有 `tabs_close_mcp`，而且「收到调用那一刻 agent 已经知道它没关掉」。`dispatch.js` 收到调用时就拍下 `knownOpen()`；「没关掉」的结果确实回给 agent 之后才 `tellOpen`，超时、被停止或连接断开的不算。否则不发，直接报还开着 |
 | 同一标签的请求还在等 | 后来的调用共用那次的结果，不另发 |
 | 浏览器直接退回请求（如用户正在拖标签，先重试 3 次） | 等于没问过，不记。`tabs_close_mcp` 透传原错误；会话结束时保留登记，下次启动的孤儿清理再关 |
 | 主页面换掉了（主框架的 `Page.frameNavigated`） | 旧页面连同未保存的内容已不在，从 `asked` 划掉，之后照常关。页内跳转不触发这个事件 |
-| 用户后来保存了，页面还是那一页 | 不划掉：扩展看不出内容保存了没有。会话结束时标签留给用户，多留一个标签好过丢内容。agent 明确再关时照关 |
+| 用户后来保存了，页面还是那一页 | 不划掉：扩展看不出内容保存了没有。会话结束时标签留给用户，多留一个标签好过丢内容。agent 指名再关时照关 |
 | 启动时 | 划掉已经不存在的编号（浏览器重启后编号全换） |
+| 从 0.2.9 之前的版本升级 | 旧版不记名单，留下的组里可能有正开着框的标签，一关就丢内容。`storage.local` 的 `askedSince` = 第一次有这份名单的时刻。还没有它时（`load()` 第一次读），把当时在组里的标签全记成问过；之后启动时，登记时间比它早的孤儿组也这样处理（升级时重启过浏览器，编号对不上）。结果都是留给用户，改标题、撤销登记。只影响升级时留着的组。不能只看登记时间：同名同色的新会话会把它刷新 |
 
 留下的标签：
 
@@ -159,9 +160,9 @@ Dia 默认走组模式，但有一种情况会让单个会话转成清单模式�
 | 会话结束 | 标签留给用户，由用户自己关。之后的会话碰不到它们 |
 | 所在的组 | 撤销登记且不再登记，标题前缀换成 `❗`（第 4 节）。浏览器重启后编号对不上，孤儿清理靠这个认出不该关它：`❗` 不在第 7 节的前缀里。以界面上的标题为准去撤销登记，因为改名可能没成功过（Dia），会话也可能已改走清单模式。标签在空壳窗口里时查不了组，跳过 |
 
-工具文案要让 agent 知道：内容可能对用户重要时，留着标签并告诉用户。`answer_dialog` 答不了这种框：`specs/dialogs.md` 不管 `beforeunload`，会报 `dialog_not_open`。
+工具文案要让 agent 知道：内容可能对用户重要时，留着标签并告诉用户。0.2.9 之前的插件会在会话结束时关掉它们，server 改说另一套（`specs/mcp.md` 6.1）。`answer_dialog` 答不了这种框：`specs/dialogs.md` 不管 `beforeunload`，会报 `dialog_not_open`。
 
-要主动丢弃：先再关一次；还开着，就用 `navigate` 加 `force: true` 离开那一页再关。顺序不能反：弹框在调试器断开时就已经开着的话，`navigate` 应答不了它，会一直等到超时。
+要主动丢弃：先用 `tabs_close_mcp` 再关一次；还开着，就用 `navigate` 加 `force: true` 离开那一页再关。顺序不能反：弹框在调试器断开时就已经开着的话，`navigate` 应答不了它，会一直等到超时。
 
 ## 7. 孤儿组清理
 
@@ -172,7 +173,7 @@ Dia 默认走组模式，但有一种情况会让单个会话转成清单模式�
 | 登记表 | `chrome.storage.local` 的 `ownedGroups`：键 `<标签文字>|<颜色>`（标签文字 = 标题去掉 `⌛ ` / `✅ ` 前缀），值为最近使用时间。组模式每次 `syncGroup` 时登记（同一键 60 秒内不重复写），最多保留最近 100 条 |
 | 撤销登记 | `closeSession` / `closeGroup` 关完标签之后，删掉该会话当前的键；组里有拒绝关闭的标签时也删，清理不该再碰它（6.1）；浏览器直接退回关闭请求的不删，留给下次清理；另一个存活会话的标签文字和颜色完全相同时保留 |
 | 判定孤儿 | 组 id 不属于任何存活会话，且标题形如 `⌛ <文字>` 或 `✅ <文字>`，且 `<文字>|<颜色>` 在登记表里。三条都满足才算 |
-| 处理 | 关掉孤儿组里的全部标签（同第 6 节保住窗口的规则）；不跑 `sessionClosedHooks`。返回全部关掉的组数 |
+| 处理 | 关掉孤儿组里的全部标签（同第 6 节保住窗口的规则），拒绝过关闭的和旧版留下的除外（6.1）；不跑 `sessionClosedHooks`。返回全部关掉的组数 |
 | 时机 | 模块导入时（service worker 每次启动）跑一次 `sweepOrphans()`，排进关标签的队列。每个组关之前当场再确认它不属于存活会话 |
 | Arc / 没有 `chrome.tabGroups` | 直接返回 0，不调用任何 `chrome.tabGroups` 接口 |
 

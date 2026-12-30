@@ -44,7 +44,7 @@ const chrome: any = {
 ;(globalThis as any).chrome = chrome
 const { setBrowser } = (await import('../../extension/browser.js')) as any
 await setBrowser('chrome')
-const { admit, beginCall, closeGroup, endCall, closeSession, joinGroup, knownOpen, listTabs, setTask, sweepOrphans, tellOpen } = (await import('../../extension/sessions.js')) as any
+const { admit, beginCall, closeGroup, endCall, closeOwnTab, closeSession, joinGroup, knownOpen, listTabs, setTask, sweepOrphans, tellOpen } = (await import('../../extension/sessions.js')) as any
 const timed = async (p: Promise<any>) => { const t = Date.now(); const v = await p; return { v, ms: Date.now() - t } }
 
 beforeEach(() => {
@@ -182,7 +182,7 @@ const twoTabs = async (id: string) => {
   endCall(s)
   return { s, main: s.mainTabId as number, extra: extra.id as number }
 }
-test.each([['标签组', false], ['清单', true]])('%s：关整组时有标签没关掉，只报真关掉的；没关掉的还归本会话，再关一次就清掉', async (_n, list) => {
+test.each([['标签组', false], ['清单', true]])('%s：关整组时有标签没关掉，只报真关掉的；没关掉的还归本会话，指名再关一次就清掉', async (_n, list) => {
   stalled.group = () => list
   const { s, main, extra } = await twoTabs('A')
   held.add(extra)
@@ -193,7 +193,8 @@ test.each([['标签组', false], ['清单', true]])('%s：关整组时有标签�
   endCall(s)
   held.clear()
   tellOpen([extra]) // 结果告诉过 agent，它还要关
-  expect(await closeGroup('A', knownOpen())).toEqual({ closedTabIds: [extra] })
+  expect(await closeGroup('A')).toEqual({ closedTabIds: [], openTabIds: [extra] }) // 关整组不再问它
+  expect(await closeOwnTab(s, extra, knownOpen())).toBe(true)
   expect(tabs.has(extra)).toBe(false)
   expect(await listTabs(s)).toEqual([])
 }, 60000)

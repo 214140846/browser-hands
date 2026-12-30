@@ -653,7 +653,7 @@ async function dispatch(method, params, sessionId, trail) {
     dropSessionState(sessionId)
     return closeSession(sessionId)
   }
-  if (method === 'tabs_close_group' && sessionId) return closeGroup(sessionId, trail.knownOpen)
+  if (method === 'tabs_close_group' && sessionId) return closeGroup(sessionId)
   if (!Object.hasOwn(METHODS, method)) throw fail('unknown_method', `no handler registered for "${method}"`)
   const [kind, run] = METHODS[method]
   if (!sessionId) return run(params, undefined, undefined, undefined, undefined, trail)

@@ -34,12 +34,12 @@
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定本次操作哪个标签（调用方给了 `tabId` 用它，否则用会话主标签） |
 | `./sessions.js` | `listTabs` | `(s: Session) => Promise<Tab[]>` | 本会话标签组里的标签，元素形如 `chrome.tabs.Tab`（本模块读 `id`、`title`、`url`、`pendingUrl`，均可能缺） |
 | `./sessions.js` | `closeOwnTab` | `(s: Session, tabId: number, known: Set<number>) => Promise<boolean>` | 关掉一个标签，返回关掉没有 |
-| `./sessions.js` | `knownOpen` | `() => Set<number>`，同步 | 每次收到调用时取一次，传给 `closeGroup` / `closeOwnTab`：排队期间才拒绝关闭的，agent 还不知道 |
+| `./sessions.js` | `knownOpen` | `() => Set<number>`，同步 | 每次收到调用时取一次，传给 `closeOwnTab`：排队期间才拒绝关闭的，agent 还不知道 |
 | `./sessions.js` | `tellOpen` | `(tabIds: number[]) => void`，同步 | 带 `openTabIds` 的结果或错误确实成为这次调用的结局之后调用；整次超时、被停止或连接断开时不调用 |
 | `./sessions.js` | `joinGroup` | `(s: Session, tabId: number) => Promise<void>` | 把新开的标签并入会话标签组 |
 | `./sessions.js` | `setTask` | `(s: Session, name: string, byAgent?: boolean) => Promise<void>` | `tabs_context_mcp` 的参数带字符串 `session_name`（或只带 `default_name`，此时 `byAgent` 为 `false`）时调用，设任务名并刷新标签组标题 |
 | `./sessions.js` | `closeSession` | `(sessionId: string) => Promise<object>` | 清理会话；其结果就是 `session_closed` 的结果 |
-| `./sessions.js` | `closeGroup` | `(sessionId: string, known: Set<number>) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
+| `./sessions.js` | `closeGroup` | `(sessionId: string) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
 | `./sessions.js` | `reopen` | `(s) => Promise<number>` | 会话标签已全关时新开主标签（和组），返回主标签 id |
 | `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）；浏览器没回话时 reject（`browser_timeout`），动作不执行。`stage` 只用于报错文字 |
 | `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, abort(): void, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；`abort()` 只中止 `signal`，不算用户点了 Stop；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
@@ -119,7 +119,7 @@
 | 情形 | 结果 |
 |---|---|
 | `method` 为 `session_closed` | 中止该会话进行中的调用（从收到那一刻算起，包括还在登记会话、准入的），结束它的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
-| `method` 为 `tabs_close_group`，且有会话号 | 返回 `closeGroup(sessionId, 收到调用时的 knownOpen())` 的结果；不调用 `beginCall`（否则会先补出一个空白页），不受 Stop 标记影响。没有会话号时按下一行报 `unknown_method` |
+| `method` 为 `tabs_close_group`，且有会话号 | 返回 `closeGroup(sessionId)` 的结果；不调用 `beginCall`（否则会先补出一个空白页），不受 Stop 标记影响。没有会话号时按下一行报 `unknown_method` |
 | 方法名不在第 7 节表中 | reject `unknown_method`；不开会话 |
 | 没有 `sessionId` | 只用 `params` 直接执行该方法并返回它的结果；不登记会话、不准入、不挂指示器、不起守卫，也不受 Stop 标记影响。这条路径只用于 `connect_request`、`connect_cancel`、`hello`，其他方法在无会话时的行为不约束 |
 | 该会话被标了 Stop（第 5 节），且方法不是 `jev_task_release` 或 `batch_end` | reject `stoppedError()`；不调用 `beginCall`，方法不执行 |

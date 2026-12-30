@@ -646,7 +646,6 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
   test('tabs_close_group：没关掉的随结果送到了，才记 agent 知道', async () => {
     f.over.closeGroup = async () => ({ closedTabIds: [], openTabIds: [5, 6] })
     await H('tabs_close_group', {})
-    expect(first('closeGroup').args[1]).toEqual(new Set([7]))
     expect(first('tellOpen').args).toEqual([[5, 6]])
   })
 })
