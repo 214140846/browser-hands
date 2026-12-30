@@ -25,7 +25,7 @@ export function makeFakes() {
     // registry
     pickResult: undefined as any,
     pluginProtocol: FAKE_PROTOCOL as number,
-    pluginVersion: '0.2.8' as string | undefined,
+    pluginVersion: '0.2.9' as string | undefined,
     readyCount: 0,
     refreshCount: 0,
     refreshInfoCount: 0,
