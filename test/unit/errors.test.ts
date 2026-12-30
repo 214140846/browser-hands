@@ -5,7 +5,7 @@ import { errorCode, INJECT_TIMEOUT_MS, pageLoadingError, toError, withTimeout } 
 const withCode = (msg: string, code: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(msg), { code, ...extra })
 const GENERIC = ['internal', 'computer_action_failed', 'tool_execution_exception']
 const HINTED = [
-  'navigated_away', 'ref_stale', 'tab_outside_group', 'tab_not_found', 'debugger_detached', 'debugger_attach_failed',
+  'navigated_away', 'ref_stale', 'tab_outside_group', 'tab_not_closed', 'tab_not_found', 'debugger_detached', 'debugger_attach_failed',
   'page_navigated_or_closed', 'page_loading', 'chrome_protected_page', 'blocked_by_other_extension', 'cdp_timeout',
   'input_invalid', 'element_unsupported', 'element_not_visible', 'element_not_editable', 'navigate_beforeunload_blocked', 'navigate_no_history',
   'dialog_opened', 'dialog_blocking', 'dialog_changed', 'dialog_closed', 'dialog_not_open',
@@ -42,8 +42,8 @@ describe('导出面', () => {
   test('恰好五个导出', () => {
     expect(Object.keys(mod).sort()).toEqual(['INJECT_TIMEOUT_MS', 'errorCode', 'pageLoadingError', 'toError', 'withTimeout'])
   })
-  test('INJECT_TIMEOUT_MS 为 45 秒', () => {
-    expect(INJECT_TIMEOUT_MS).toBe(45000)
+  test('INJECT_TIMEOUT_MS 为 30 秒', () => {
+    expect(INJECT_TIMEOUT_MS).toBe(30000)
   })
 })
 

@@ -2,9 +2,10 @@
 // 参考老版 extension/lib/driver.js 的 domHover / domFill / domKey / scroll 思路。
 import { KEYS } from './keys.js'
 import { checkAbort } from './abort.js'
-import { INJECT_TIMEOUT_MS, pageLoadingError, withTimeout } from './errors.js'
+import { inject, timeLeft } from './inject.js'
 
-function pageOp(op, a) {
+function pageOp(op, a, until) {
+  if (Date.now() > until) return // 迟到：扩展已放弃等待并报错，不能事后再点
   // 落在同源 iframe 上就钻进去（坐标换成 iframe 内部的）；跨源进不去，停在 iframe 元素上
   const at = (x, y) => {
     let doc = document
@@ -69,23 +70,22 @@ function pageOp(op, a) {
   }
 }
 
-const run = (tabId, op, a) =>
-  withTimeout(chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: pageOp, args: [op, a] }), INJECT_TIMEOUT_MS, pageLoadingError)
+const run = (tabId, op, a, signal) => inject({ target: { tabId }, world: 'MAIN', func: pageOp, args: (until) => [op, a, until] }, timeLeft(signal))
 
 // 按下和松开分两次注入：按下可能让页面弹窗，写在一段脚本里的话，弹窗一关就会接着点下去
 export async function domClick(tabId, x, y, button, count, before, signal) {
   await before?.()
   for (let nth = 1; nth <= count; nth++) {
     const step = { x, y, button: button === 'right' ? 2 : 0, nth }
-    await run(tabId, 'press', step)
+    await run(tabId, 'press', step, signal)
     checkAbort(signal)
-    await run(tabId, 'release', step)
+    await run(tabId, 'release', step, signal)
   }
 }
-export const domHover = (tabId, x, y) => run(tabId, 'hover', { x, y })
-export const domWheel = (tabId, x, y, dx, dy) => run(tabId, 'wheel', { x, y, dx, dy })
-export const domText = (tabId, text) => run(tabId, 'text', { text })
-export async function domKey(tabId, chord) {
+export const domHover = (tabId, x, y, signal) => run(tabId, 'hover', { x, y }, signal)
+export const domWheel = (tabId, x, y, dx, dy, signal) => run(tabId, 'wheel', { x, y, dx, dy }, signal)
+export const domText = (tabId, text, signal) => run(tabId, 'text', { text }, signal)
+export async function domKey(tabId, chord, signal) {
   const parts = chord.split('+')
   const name = parts.pop()
   const mods = {}
@@ -96,5 +96,5 @@ export async function domKey(tabId, chord) {
     else mods.metaKey = true
   }
   const k = KEYS[name.toLowerCase()] ?? { key: name, code: '', keyCode: 0 }
-  return run(tabId, 'key', { key: k.key ?? name, code: k.code, keyCode: k.keyCode ?? 0, mods })
+  return run(tabId, 'key', { key: k.key ?? name, code: k.code, keyCode: k.keyCode ?? 0, mods }, signal)
 }

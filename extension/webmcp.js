@@ -4,10 +4,14 @@ import { resolveTabId } from './sessions.js'
 import { filterValue } from './page-tools.js'
 import { isAttached, withDebugger, send, onDebuggerEvent } from './debugger.js'
 import { checkAbort } from './abort.js'
-import { INJECT_TIMEOUT_MS, pageLoadingError, withTimeout } from './errors.js'
+import { inject, timeLeft } from './inject.js'
+import { api } from './limits.js'
 
 const MAX_OUTPUT = 51200
 const HINT_MAX_NAMES = 8
+const PROBE_MS = 8000 // 查找工具，每次注入的上限
+const PEEK_MS = 2000 // 顺带查一下、只为给提示：等不到就算了
+const EXEC_MS = 40000 // 执行工具
 const PROTECTED_SCHEMES = new Set(['chrome:', 'chrome-extension:', 'devtools:', 'edge:', 'about:'])
 
 // L2 CDP 缓存：tabId -> Map<toolKey, toolObj>
@@ -87,7 +91,7 @@ function isProtectedUrl(url) {
 
 async function getTabUrl(tabId) {
   try {
-    const tab = await chrome.tabs.get(tabId)
+    const tab = await api.tabs.get(tabId)
     return tab?.url || ''
   } catch {
     return ''
@@ -183,7 +187,8 @@ function probeFrameInMain() {
   return { tools, hasShim: Boolean(shim) }
 }
 
-async function execInMain(name, args, preferredSource) {
+async function execInMain(name, args, preferredSource, until) {
+  if (Date.now() > until) return { ok: false, error: 'expired' } // 迟到：扩展已放弃等待，不能事后再执行
   const payload = args && typeof args === 'object' ? args : {}
 
   // L1: Chrome native navigator.modelContextTesting
@@ -224,14 +229,10 @@ async function execInMain(name, args, preferredSource) {
 
 // ---------- 探测汇总（L1 + L3 + 可选 L2 CDP） ----------
 
-async function probeMainFrames(tabId, ensureShim) {
+async function probeMainFrames(tabId, ensureShim, ms, mayWake) {
   let frames
   try {
-    frames = await withTimeout(
-      chrome.scripting.executeScript({ target: { tabId, allFrames: true }, world: 'MAIN', func: probeFrameInMain }),
-      INJECT_TIMEOUT_MS,
-      pageLoadingError,
-    )
+    frames = await inject({ target: { tabId, allFrames: true }, world: 'MAIN', func: probeFrameInMain }, ms, { mayWake })
   } catch {
     return []
   }
@@ -241,16 +242,8 @@ async function probeMainFrames(tabId, ensureShim) {
     const missing = frames.filter((f) => f?.result && !f.result.hasShim).map((f) => f.frameId)
     if (missing.length) {
       try {
-        await withTimeout(
-          chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, world: 'MAIN', files: ['webmcp-shim.js'] }),
-          INJECT_TIMEOUT_MS,
-          pageLoadingError,
-        )
-        const again = await withTimeout(
-          chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, world: 'MAIN', func: probeFrameInMain }),
-          INJECT_TIMEOUT_MS,
-          pageLoadingError,
-        )
+        await inject({ target: { tabId, frameIds: missing }, world: 'MAIN', files: ['webmcp-shim.js'] }, ms, { mayWake })
+        const again = await inject({ target: { tabId, frameIds: missing }, world: 'MAIN', func: probeFrameInMain }, ms, { mayWake })
         for (const a of again) {
           const idx = frames.findIndex((f) => f.frameId === a.frameId)
           if (idx >= 0) frames[idx] = a
@@ -298,8 +291,8 @@ async function probeCdp(tabId, allowAttach) {
   }
 }
 
-async function discoverTools(tabId, { allowAttach, ensureShim }) {
-  const mainTools = await probeMainFrames(tabId, ensureShim)
+async function discoverTools(tabId, { allowAttach, ensureShim, ms = PROBE_MS }) {
+  const mainTools = await probeMainFrames(tabId, ensureShim, ms, allowAttach) // 唤醒冻结的标签也要挂调试器
   if (mainTools.length > 0) return mainTools
   return probeCdp(tabId, allowAttach)
 }
@@ -342,7 +335,7 @@ export async function peekTools(tabId) {
   try {
     const url = await getTabUrl(tabId)
     if (isProtectedUrl(url)) return []
-    const tools = await discoverTools(tabId, { allowAttach: false, ensureShim: false })
+    const tools = await discoverTools(tabId, { allowAttach: false, ensureShim: false, ms: PEEK_MS })
     return tools.map((t) => ({ name: t.name, frameId: t.frameId, readOnlyHint: t.readOnlyHint }))
   } catch {
     return []
@@ -421,15 +414,14 @@ export async function webmcpCall(params, s, g, signal) {
   // L1 / L3: MAIN world execution in target frame
   let execRes
   try {
-    const [r] = await withTimeout(
-      chrome.scripting.executeScript({
+    const [r] = await inject(
+      {
         target: { tabId, frameIds: [target.frameId] },
         world: 'MAIN',
         func: execInMain,
-        args: [target.name, args ?? {}, target.source],
-      }),
-      INJECT_TIMEOUT_MS,
-      pageLoadingError,
+        args: (until) => [target.name, args ?? {}, target.source, until],
+      },
+      timeLeft(signal, EXEC_MS),
     )
     execRes = r?.result
   } catch (e) {

@@ -4,9 +4,16 @@ import { existsSync, readdirSync, rmSync } from 'node:fs'
 import { connect, type Socket } from 'node:net'
 import { join } from 'node:path'
 import { userInfo } from 'node:os'
+import { callLimitMs, SERVER_GRACE_MS } from '../extension/limits.js'
+import { tooLarge } from './message-size'
 import { HOST_NAME, nativeHostDirs, socketDir } from './paths'
 
 export type HelloInfo = { profileId: string; profileName: string; email?: string; platform?: string; extensionVersion: string; protocolVersion: number }
+
+const HELLO_MS = 5000
+// 发出之后才断线的，动作可能已经生效；连接早就断了的，什么都没发出去。两种要说清楚，免得代理重复做一遍
+const gone = (sent: boolean) => new Error(`browser_gone: the connection to the browser was lost${sent ? ' while waiting for the result. The action may or may not have happened, so read the page before you repeat it.' : ' before this was sent, so nothing was run.'}`)
+const asError = (e: { code?: string; message: string; hint?: string }) => new Error(`${e.code ?? 'error'}: ${e.message}${e.hint ? `\nHint: ${e.hint}` : ''}`)
 
 export class Conn {
   private buf = ''
@@ -27,23 +34,37 @@ export class Conn {
         const w = this.waiting.get(m.id)
         if (!w || m.event !== undefined) continue
         this.waiting.delete(m.id)
-        m.error ? w.reject(new Error(`${m.error.code ?? 'error'}: ${m.error.message}${m.error.hint ? `\nHint: ${m.error.hint}` : ''}`)) : w.resolve(m.result)
+        m.error ? w.reject(asError(m.error)) : w.resolve(m.result)
       }
     })
     const fail = () => {
       this.closed = true
       this.onClose?.()
-      for (const w of this.waiting.values()) w.reject(new Error('browser_gone: connection to the browser was lost'))
+      for (const w of this.waiting.values()) w.reject(gone(true))
       this.waiting.clear()
     }
     sock.on('close', fail)
     sock.on('error', fail)
   }
-  call(method: string, params: unknown = {}, sessionId?: string): Promise<any> {
+  // 每个请求都有时限，比插件自己的时限略长：正常情况由插件说明卡在哪一步，这里只兜底插件整个不回话。
+  // expiresAt 让插件拒绝过期才收到的请求：我们已经报错，它不能事后再点下去
+  call(method: string, params: unknown = {}, sessionId?: string, ms = callLimitMs(method, params as any) + SERVER_GRACE_MS): Promise<any> {
+    if (this.closed) return Promise.reject(gone(false)) // 往断开的连接写不会报错，也永远等不到回复
     const id = this.nextId++
+    const limited = Number.isFinite(ms)
+    const text = JSON.stringify({ id, sessionId, method, params, ...(limited && { expiresAt: Date.now() + ms }) })
+    const bad = tooLarge(text)
+    if (bad) return Promise.reject(asError(bad))
     return new Promise((resolve, reject) => {
-      this.waiting.set(id, { resolve, reject })
-      this.sock.write(JSON.stringify({ id, sessionId, method, params }) + '\n')
+      const timer = limited
+        ? setTimeout(() => {
+            this.waiting.delete(id)
+            reject(new Error(`no_reply: the browser extension did not answer ${method} within ${ms} ms. The action may or may not have happened, so read the page before you repeat it.\nHint: If this keeps happening, ask the user to reload Browser Hands at chrome://extensions or to restart the browser.`))
+          }, ms)
+        : undefined
+      const settle = (done: (v: any) => void) => (v: any) => (clearTimeout(timer), done(v))
+      this.waiting.set(id, { resolve: settle(resolve), reject: settle(reject) })
+      this.sock.write(text + '\n')
     })
   }
   close() {
@@ -61,8 +82,11 @@ function dial(path: string): Promise<Socket> {
 
 export type Browser = { conn: Conn; info: HelloInfo }
 
-// 连上一个 socket 并握手；死 socket 删掉，插件没应答的不删
-export async function openSocket(path: string): Promise<Browser | null> {
+// 握手：问对方是谁，最多等 5 秒
+export const hello = (conn: Conn): Promise<HelloInfo> => conn.call('hello', {}, undefined, HELLO_MS)
+
+// 连上一个 socket 并握手。没人在听（残留文件，删掉）或中途断开：null；连上了但没回 hello：'silent'，说明有个浏览器在，只是还不知道是谁
+export async function openSocket(path: string): Promise<Browser | 'silent' | null> {
   let sock: Socket
   try {
     sock = await dial(path)
@@ -72,14 +96,11 @@ export async function openSocket(path: string): Promise<Browser | null> {
   }
   const conn = new Conn(sock, path)
   try {
-    const info = await Promise.race([
-      conn.call('hello'),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Handshake timed out')), 5000)),
-    ])
-    return { conn, info }
+    return { conn, info: await hello(conn) }
   } catch {
+    if (conn.closed) return null
     conn.close()
-    return null
+    return 'silent'
   }
 }
 

@@ -26,6 +26,7 @@
 | 等待期间 `setBrowser` | 所有在等的 `browserKind()` 立刻返回新值 |
 | service worker 重启后（内存清空、`storage.session` 还在） | `browserKind()` 读回之前存的值 |
 | 读存储期间又 `setBrowser` | 以 `setBrowser` 的值为准，不被存储里的旧值覆盖 |
+| 读存储失败，或 10 秒没回 | 按还没报告处理，不 reject；下次调用再读 |
 
 取值目前有 `'arc'`、`'dia'`、`'chrome'`、`'chrome-for-testing'`、`'chromium'`、`'unknown'`，本模块不校验，原样保存。
 

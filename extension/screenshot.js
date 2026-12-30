@@ -47,23 +47,23 @@ export function targetSize(w, h) {
 
 // ---------- 坐标上下文与批次 ----------
 const contexts = new Map() // tabId → Ctx
-let batching = false
-const pending = new Map() // 批内暂存
+// 批次按会话记：sessionId → 批内暂存（tabId → Ctx）。一个会话的批次卡住时，别的会话的坐标照常更新
+const batches = new Map()
 
-export function beginBatch() {
-  batching = true // 重复开批不清暂存
+export function beginBatch(session = '') {
+  if (!batches.has(session)) batches.set(session, new Map()) // 重复开批不清暂存
 }
 
-export function endBatch() {
-  for (const [tabId, ctx] of pending) contexts.set(tabId, ctx)
-  pending.clear()
-  batching = false
+export function endBatch(session = '') {
+  for (const [tabId, ctx] of batches.get(session) ?? []) contexts.set(tabId, ctx)
+  batches.delete(session)
 }
 
-export function setContext(tabId, ctx) {
+export const endAllBatches = () => [...batches.keys()].forEach((k) => endBatch(k))
+
+export function setContext(tabId, ctx, session = '') {
   const c = { viewportWidth: ctx.viewportWidth, viewportHeight: ctx.viewportHeight, screenshotWidth: ctx.screenshotWidth, screenshotHeight: ctx.screenshotHeight }
-  if (batching) pending.set(tabId, c)
-  else contexts.set(tabId, c)
+  ;(batches.get(session) ?? contexts).set(tabId, c)
 }
 
 export function getContext(tabId) {
@@ -110,12 +110,12 @@ export function getImage(session, id) {
 // ---------- 事件接线 ----------
 sessionClosedHooks.push((_tabIds, sessionName) => {
   caches.delete(sessionName)
-  endBatch() // 会话断开视同结束批次
+  endBatch(sessionName) // 会话断开视同结束批次
 })
 
 globalThis.chrome?.tabs?.onRemoved?.addListener?.((tabId) => {
   contexts.delete(tabId)
-  pending.delete(tabId)
+  for (const waiting of batches.values()) waiting.delete(tabId)
 })
 
 // ---------- 截图前复查 ----------
@@ -249,7 +249,7 @@ async function shoot(tabId, format, box, dpr, wantW, wantH) {
 }
 
 // ---------- screenshot ----------
-export async function screenshot(tabId, scale, guard) {
+export async function screenshot(tabId, scale, guard, session) {
   await recheckBeforeCapture(guard)
   const vp = await readViewport(tabId)
   const physW = Math.round(vp.width * vp.dpr)
@@ -261,7 +261,7 @@ export async function screenshot(tabId, scale, guard) {
   const wantH = Math.max(1, Math.round(frameHeight * s))
   const box = { x: vp.x, y: vp.y, width: vp.width, height: vp.height }
   const shot = await withIndicatorHidden(tabId, () => shoot(tabId, 'jpeg', box, vp.dpr, wantW, wantH))
-  setContext(tabId, { viewportWidth: vp.width, viewportHeight: vp.height, screenshotWidth: frameWidth, screenshotHeight: frameHeight })
+  setContext(tabId, { viewportWidth: vp.width, viewportHeight: vp.height, screenshotWidth: frameWidth, screenshotHeight: frameHeight }, session)
   return { base64: shot.data, format: 'jpeg', width: shot.width, height: shot.height, frameWidth, frameHeight }
 }
 

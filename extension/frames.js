@@ -2,7 +2,9 @@
 // 按编号点击时在对应 frame 里算位置，再加上各层 iframe 在父页面里的偏移，换成主页面坐标。
 // 偏移换算是新写的：跨源 iframe 拿不到 frameElement，改用「子 frame postMessage 给父 frame，父按 event.source 对上 iframe 元素」。
 
-import { INJECT_TIMEOUT_MS, pageLoadingError, withTimeout } from './errors.js'
+import { INJECT_TIMEOUT_MS, pageLoadingError } from './errors.js'
+import { inject } from './inject.js'
+import { api } from './limits.js'
 
 const PREFIX = /^f(\d+):(ref_\d+)$/
 
@@ -12,20 +14,23 @@ export function parseRef(ref) {
   return m ? { frameId: Number(m[1]), ref: m[2] } : { frameId: 0, ref }
 }
 
-const call = (o, a) => window.__jevScan?.[o](...a) ?? null
+// 迟到的脚本（扩展已放弃等待）什么都不做：不能过了很久才去填表、传文件
+const call = (o, a, until) => (Date.now() > until ? null : (window.__jevScan?.[o](...a) ?? null))
 
 // 在指定 frame 里调页内函数；没注入（刷新过或第一次读）才注入 page-scan.js，之后复用
-export async function inPage(tabId, op, args, frameId = 0) {
+export async function inPage(tabId, op, args, frameId = 0, ms = INJECT_TIMEOUT_MS) {
   const target = { tabId, frameIds: [frameId] }
+  const end = Date.now() + ms // 几次注入合起来的上限
+  const left = () => Math.max(1, end - Date.now())
   const run = () =>
-    withTimeout(chrome.scripting.executeScript({ target, func: call, args: [op, args] }), INJECT_TIMEOUT_MS, pageLoadingError).catch((e) => {
+    inject({ target, func: call, args: (until) => [op, args, until] }, left()).catch((e) => {
       // iframe 已被移除：编号作废
       if (frameId !== 0 && /No frame with id/.test(e?.message)) throw Object.assign(new Error(`Frame ${frameId} no longer exists, so its refs are invalid. Run read_page again.`), { code: 'ref_stale' })
       throw e
     })
   let [r] = await run()
   if (r?.result == null) {
-    await withTimeout(chrome.scripting.executeScript({ target, files: ['page-scan.js'] }), INJECT_TIMEOUT_MS, pageLoadingError)
+    await inject({ target, files: ['page-scan.js'] }, left())
     ;[r] = await run()
   }
   if (r?.result == null) throw Object.assign(new Error('The page script returned no result'), { code: 'injected_script_failed' })
@@ -34,22 +39,38 @@ export async function inPage(tabId, op, args, frameId = 0) {
 
 // 带 frame 前缀的编号 → 在对应 frame 里调页内函数，第一个参数换成 frame 内的本地编号
 // 例：callOnRef(tabId, 'f2:ref_5', 'formInput', [value])  →  在 frame 2 里执行 window.__jevScan.formInput('ref_5', value)
-export function callOnRef(tabId, ref, op, args = []) {
+export function callOnRef(tabId, ref, op, args = [], ms) {
   const p = parseRef(ref)
-  return inPage(tabId, op, [p.ref, ...args], p.frameId)
+  return inPage(tabId, op, [p.ref, ...args], p.frameId, ms)
 }
 
-// 所有 frame 各扫一次，返回 [{frameId, result}]，主 frame 在最前；没注入的 frame 补注入后重试
+const ALL_FRAMES_MS = 8000
+
+// 所有 frame 各扫一次，返回 [{frameId, result}]，主 frame 在最前；没注入的 frame 补注入后重试。
+// 只要有一个 iframe 一直加载不完，Chrome 就不返回整批结果：等不到、或里面没有主 frame 的结果，就只扫主 frame，结果带 partial: true
 export async function scanAll(tabId, args, op = 'scan') {
-  const run = (target) => chrome.scripting.executeScript({ target, func: call, args: [op, args] })
+  try {
+    return await scanFrames(tabId, args, op)
+  } catch (e) {
+    if (e?.code !== 'page_loading') throw e
+    return [{ frameId: 0, result: await inPage(tabId, op, args), partial: true }]
+  }
+}
+
+async function scanFrames(tabId, args, op) {
+  const end = Date.now() + ALL_FRAMES_MS
+  const left = () => Math.max(1, end - Date.now())
+  const run = (target) => inject({ target, func: call, args: (until) => [op, args, until] }, left())
   const results = await run({ tabId, allFrames: true })
   const missing = results.filter((r) => r.result == null).map((r) => r.frameId)
   if (missing.length) {
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: missing }, files: ['page-scan.js'] })
+    await inject({ target: { tabId, frameIds: missing }, files: ['page-scan.js'] }, left())
     const again = await run({ tabId, frameIds: missing })
     for (const a of again) results[results.findIndex((r) => r.frameId === a.frameId)] = a
   }
-  return results.filter((r) => r.result != null).sort((a, b) => a.frameId - b.frameId)
+  const out = results.filter((r) => r.result != null).sort((a, b) => a.frameId - b.frameId)
+  if (out[0]?.frameId !== 0) throw pageLoadingError(ALL_FRAMES_MS) // 主页面没给结果（正在跳转、脚本迟到作废）：由 scanAll 单独再问一次
+  return out
 }
 
 // 把一个 frame 的扫描结果里的编号加上前缀
@@ -91,18 +112,20 @@ function postProbe(token) {
   return true
 }
 
+const PROBE_MS = 5000
+
 // frame 内视口坐标 → 主页面视口坐标：逐层加上 iframe 内容区在父 frame 里的偏移
 export async function toMainCoords(tabId, frameId, [x, y]) {
   if (frameId === 0) return [x, y]
-  const frames = await chrome.webNavigation.getAllFrames({ tabId })
+  const frames = await api.webNavigation.getAllFrames({ tabId })
   const parentOf = new Map(frames.map((f) => [f.frameId, f.parentFrameId]))
   while (frameId !== 0) {
     const parentId = parentOf.get(frameId)
     if (parentId === undefined || parentId < 0) throw Object.assign(new Error(`Frame ${frameId} no longer exists`), { code: 'ref_stale' })
     const token = crypto.randomUUID()
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: [parentId] }, func: installProbe })
-    await chrome.scripting.executeScript({ target: { tabId, frameIds: [frameId] }, func: postProbe, args: [token] })
-    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [parentId] }, func: awaitProbe, args: [token, 3000] })
+    await inject({ target: { tabId, frameIds: [parentId] }, func: installProbe }, PROBE_MS)
+    await inject({ target: { tabId, frameIds: [frameId] }, func: postProbe, args: [token] }, PROBE_MS)
+    const [r] = await inject({ target: { tabId, frameIds: [parentId] }, func: awaitProbe, args: [token, 3000] }, PROBE_MS)
     const off = r?.result
     if (!off) throw Object.assign(new Error(`Cannot find the iframe element for frame ${frameId}`), { code: 'computer_element_not_found' })
     x += off[0]

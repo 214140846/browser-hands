@@ -12,7 +12,7 @@ import { findLocal, formatFind, parseTree } from './find-local'
 import { makeHinter, truncateOutput } from './output'
 import RAW_INSTRUCTIONS from './instructions.md' with { type: 'text' }
 import { PROTOCOL_VERSION } from './paths'
-import { describe, online, pick, refresh, refreshInfo, select, switchBrowser } from './registry'
+import { describe, online, pick, ready, refresh, refreshInfo, select, switchBrowser } from './registry'
 import { makeDefaultName } from './session-title'
 
 // Server instructions: bundled from instructions.md at build time (first-line HTML comment stripped)
@@ -53,6 +53,9 @@ async function tabBlock(c: Ctx, exec?: number): Promise<string> {
   return lines.join('\n')
 }
 
+// 动作已经做完，只是列不出标签：照常返回动作的结果。报成失败会让代理把同一个动作再做一遍
+const tabBlockOrNote = (c: Ctx, exec?: number) => tabBlock(c, exec).catch((e) => `[Tab context] not available: ${msgOf(e)}`)
+
 // ---------- 处理函数 ----------
 const withWebMcpHint = (text: string, hint: unknown) =>
   typeof hint === 'string' && hint ? (text ? `${text}\n\n${hint}` : hint) : text
@@ -70,7 +73,7 @@ const forward =
 const MAX_UPLOAD_BYTES = 10485760
 const INLINE_LIMIT = 600000
 
-// file_upload：先算总字节，再把超长文件分段暂存，发给插件的文件项只带 stash 引用
+// file_upload：先算总字节，再把放不进一条消息的文件分段暂存，发给插件的文件项只带 stash 引用
 async function prepareUpload(c: Ctx, a: any) {
   if (!Array.isArray(a.files)) return a
   const decoded = (s: string) => Math.floor((s.length * 3) / 4) - (s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0)
@@ -78,8 +81,10 @@ async function prepareUpload(c: Ctx, a: any) {
   for (const f of a.files) if (typeof f.data === 'string') total += decoded(f.data)
   if (total > MAX_UPLOAD_BYTES) throw new Error('input_invalid: uploads are limited to 10 MB in total; split the files across several calls.')
   const files: any[] = []
+  let inline = 0 // 几个文件走同一条消息，要合起来算
   for (const f of a.files) {
-    if (typeof f.data !== 'string' || f.data.length <= INLINE_LIMIT) {
+    if (typeof f.data !== 'string' || inline + f.data.length <= INLINE_LIMIT) {
+      inline += f.data?.length ?? 0
       files.push(f)
       continue
     }
@@ -116,6 +121,12 @@ const tabsCloseGroup: Handler = async (c) => {
     throw e
   })
   const ids: number[] = Array.isArray(r?.closedTabIds) ? r.closedTabIds : []
+  const open: number[] = Array.isArray(r?.openTabIds) ? r.openTabIds : []
+  if (open.length)
+    return {
+      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. answer_dialog cannot answer that. The tabs still belong to you. To discard the changes, call tabs_close_group again. If a tab still stays open, open any page in it with navigate and force: true, then call tabs_close_group once more. If the changes may matter to the user, ask the user to save them now, or to close the tabs by hand: they may be closed when your session ends.`,
+      tabs: false,
+    }
   return {
     text: `Closed your tab group (${ids.length} tab${ids.length === 1 ? '' : 's'}${ids.length ? `: ${ids.join(', ')}` : ''}). The next tool call that needs a tab opens a new group.`,
     tabs: false,
@@ -143,9 +154,9 @@ const pageText: Handler = async (c, a) => {
 // find：读页 → 先问插件有没有启用小模型（密钥只在插件里）；没启用就本地关键词打分
 const findHandler: Handler = async (c, a) => {
   const page = await plug(c, 'read_page', { filter: 'all', tabId: a.tabId })
-  // 旧版插件不认 find_ai（unknown_method）按未启用处理
+  // 旧版插件不认 find_ai（unknown_method）、整页内容超过一条消息的上限（message_too_large）：都按未启用处理
   const ai = await plug(c, 'find_ai', { query: a.query, pageContent: page.pageContent }).catch((e) => {
-    if (msgOf(e).startsWith('unknown_method')) return undefined
+    if (/^(unknown_method|message_too_large)/.test(msgOf(e))) return undefined
     throw e
   })
   if (ai?.enabled === true) return { text: String(ai.text), tabs: { exec: page.tabId as number } }
@@ -394,7 +405,7 @@ const DEFS: Record<string, Def> = {
 }
 
 // ---------- 服务器与通用流程 ----------
-const SERVER_VERSION = '0.2.7'
+const SERVER_VERSION = '0.2.8'
 const server = new McpServer({ name: 'thundermcp', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
 const hinter = makeHinter()
 let sessionId = ''
@@ -423,10 +434,10 @@ type Result = { content: Piece[]; isError: boolean }
 
 // 选浏览器；失败直接给出可返回的结果
 async function chooseBrowser(): Promise<{ ok: true; conn: Conn; info: any } | { ok: false; text: string }> {
-  await refresh()
+  await ready()
   const p = pick() as any
   if (p.browser) return { ok: true, conn: p.browser.conn, info: p.browser.info }
-  return { ok: false, text: p.none ? await explainNoBrowser() : String(p.error) }
+  return { ok: false, text: [p.error, p.none && (await explainNoBrowser())].filter(Boolean).join('\n\n') }
 }
 
 async function withBrowser(name: string, args: any, body: (c: Ctx, info: any) => Promise<{ pieces: Piece[]; isError?: boolean }>): Promise<Result> {
@@ -459,7 +470,7 @@ async function runOne(name: string, args: any): Promise<Result> {
   return withBrowser(name, args, async (c, info) => {
     const out = await def.run(c, args)
     let text = out.text
-    if (out.tabs) text += `${text ? '\n\n' : ''}${await tabBlock(c, out.tabs.exec)}`
+    if (out.tabs) text += `${text ? '\n\n' : ''}${await (name === 'tabs_context_mcp' ? tabBlock : tabBlockOrNote)(c, out.tabs.exec)}`
     const warn = [versionWarning(info), name === 'tabs_context_mcp' ? staleExtensionHint(info) : ''].filter(Boolean).join('\n\n')
     const body = polish(text, noTrunc) + (warn ? `\n\n${sanitizeText(warn)}` : '')
     const pieces: Piece[] = [T(body)]
@@ -469,6 +480,8 @@ async function runOne(name: string, args: any): Promise<Result> {
 }
 
 // ---------- browser_batch ----------
+// 等不到结果的几种报错：动作可能已经生效
+const UNSURE = /^(no_reply|browser_gone|call_timeout|browser_timeout|cdp_timeout|page_loading):/
 const ALIAS: Record<string, string> = { tabs_context: 'tabs_context_mcp', tabs_create: 'tabs_create_mcp', tabs_close: 'tabs_close_mcp' }
 const batchable = (n: string) => (ALIAS[n] ?? n) in DEFS && DEFS[ALIAS[n] ?? n].batch === true
 const itemSchemas = new Map<string, z.ZodObject<any>>()
@@ -485,6 +498,7 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
     await plug(c, 'batch_begin', {})
     const pieces: Piece[] = []
     let failed = false
+    let silent = false // 插件整个不回话：后面再问它也只是多等一遍
     try {
       for (let i = 0; i < actions.length; i++) {
         const { name, input } = actions[i]
@@ -497,22 +511,25 @@ async function runBatch(args: { actions: { name: string; input: Record<string, u
           if (out.image) pieces.push({ type: 'image', ...out.image })
         } catch (e) {
           failed = true
+          silent = /^(no_reply|browser_gone):/.test(msgOf(e))
           const rest = actions.length - i - 1
           // 弹窗打断的那一项多半已经生效（正是它弹出了弹窗），不能叫代理从它重来；它自己做没做，错误正文里写明
-          const next = msgOf(e).startsWith('dialog_') ? 'deal with the dialog first, then send only the actions that were not executed.' : 'continue from the failed one instead of re-running the whole batch.'
+          // 超时的那一项也说不准做没做，同样不能叫代理直接重来
+          const next = msgOf(e).startsWith('dialog_')
+            ? 'deal with the dialog first, then send only the actions that were not executed.'
+            : UNSURE.test(msgOf(e))
+              ? 'read the page to see whether the failed action took effect, then send only the actions that are still needed.'
+              : 'continue from the failed one instead of re-running the whole batch.'
           const before = i > 0 ? ` Everything before the failed action took effect; ${next}` : ''
           pieces.push(T(polish(`${real} failed: ${msgOf(e)}\nNot executed: ${rest} remaining action(s) after the failure.${before}`, false)))
           break
         }
       }
     } finally {
-      await plug(c, 'batch_end', {}).catch(() => {})
+      const ended = plug(c, 'batch_end', {}).catch(() => {})
+      if (!silent) await ended
     }
-    try {
-      pieces.push(T(polish(await tabBlock(c), false)))
-    } catch (e) {
-      if (!failed) throw e
-    }
+    if (!silent) pieces.push(T(polish(await tabBlockOrNote(c), false)))
     const warn = versionWarning(info)
     if (warn) pieces.push(T(sanitizeText(warn)))
     return { pieces, isError: failed }
@@ -554,7 +571,7 @@ const MANAGE: Record<string, { desc: string; shape: z.ZodRawShape; run: (a: any)
     run: listBrowsers,
   },
   select_browser: {
-    desc: 'Choose which connected browser all later tool calls go to. Needed only when more than one browser is connected.',
+    desc: 'Choose which connected browser all later tool calls go to. Needed only when more than one browser is connected. The choice stays: if that browser disconnects, calls fail until it reconnects or you choose again. They never go to another browser.',
     shape: { deviceId: str.describe('Device id as listed by list_connected_browsers.') },
     run: selectBrowser,
   },

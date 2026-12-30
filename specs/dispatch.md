@@ -8,9 +8,10 @@
 |---|---|---|
 | `PROTOCOL_VERSION` | 常量，数字 `1` | — |
 | `profileEmail` | 无参数 | `Promise<string>`；永不 reject |
-| `handle` | `method: string`，`params: object`，`sessionId?: string` | `Promise<unknown>`，失败 reject |
+| `handle` | `method: string`，`params: object`，`sessionId?: string`，`expiresAt?: number` | `Promise<unknown>`，失败 reject；除 `callLimitMs` 为 `Infinity` 的方法外，一定在限定时间内有结果（4.3 节） |
+| `dropConnection` | 无参数 | `void`；和 native host 的连接断开时由 `background.js` 调用（4.4 节） |
 
-只有这 3 个导出。实现文件是 `extension/dispatch.js`，只许 import 依赖表里列出的同目录模块（及其列出的导出）。`handle` 异步；`PROTOCOL_VERSION` 是握手时告诉 MCP 程序的协议版本，来由：项目自定，初版为 1，两端协议不兼容改动时递增。
+只有这 4 个导出。实现文件是 `extension/dispatch.js`，只许 import 依赖表里列出的同目录模块（及其列出的导出）。`handle` 异步；`PROTOCOL_VERSION` 是握手时告诉 MCP 程序的协议版本，来由：项目自定，初版为 1，两端协议不兼容改动时递增。
 
 ### 导入时的副作用
 
@@ -37,8 +38,10 @@
 | `./sessions.js` | `closeSession` | `(sessionId: string) => Promise<object>` | 清理会话；其结果就是 `session_closed` 的结果 |
 | `./sessions.js` | `closeGroup` | `(sessionId: string) => Promise<object>` | 关掉会话的整个组；其结果就是 `tabs_close_group` 的结果 |
 | `./sessions.js` | `reopen` | `(s) => Promise<number>` | 会话标签已全关时新开主标签（和组），返回主标签 id |
-| `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）。`stage` 只用于报错文字 |
+| `./guard.js` | `startGuard` | `(tabId: number) => Promise<Guard>` | 记下标签此刻所在网站；`Guard = { tabId, check(stage: string): Promise<void> }`，`check` 发现标签已换到别的网站时 reject（`code: 'navigated_away'`）；浏览器没回话时 reject（`browser_timeout`），动作不执行。`stage` 只用于报错文字 |
 | `./indicator.js` | `trackCall` | `(sessionId: string, tabId?: number) => { stopped: Promise<never>, signal: AbortSignal, abort(): void, done(): void }` | 登记进行中的调用并让该标签显示操作指示器；`abort()` 只中止 `signal`，不算用户点了 Stop；用户点 Stop 时 `signal` 中止，`stopped` 以 `stoppedError()` 同类的错误（`code: 'stopped'`）reject；调用结束时必须调 `done()` |
+| `./inject.js` | `setDeadline` / `timeLeft` | 见 `specs/inject.md` | 整次调用的截止时刻跟着它的 `signal` 走；会改页面的注入按剩下的时间算上限 |
+| `./limits.js` | `api` / `limited` / `callLimitMs` / `makeTrail` | 见 `specs/limits.md` | 所有时限 |
 | `./indicator.js` | `pointIndicator` | `(tabId: number, x: number, y: number, waitMs?: number) => Promise<void>`，永不 reject | 在标签里画「光标要去的位置」；`waitMs` 为等光标走到的上限（动作调用传 `CURSOR_WAIT_MS`） |
 | `./indicator.js` | `withIndicatorHidden` / `CURSOR_WAIT_MS` | `(tabId, fn, point?) => Promise<T>` / `number` | 点击期间临时隐藏指示器（点在 Stop 上时让位），`fn` 结束后恢复 |
 | `./abort.js` | `checkAbort` | `(signal?: AbortSignal) => void`，信号已中止时同步抛 `code: 'stopped'` 的 Error | 判断是否被 Stop |
@@ -47,16 +50,17 @@
 | `./navigate.js` | `navigate` | `(tabId: number, params: object, signal?: AbortSignal) => Promise<{ output: string }>` | `navigate` 工具的实际执行 |
 | `./observe.js` | `observe` | `(tabId: number, opts: { max?: number }, signal?: AbortSignal) => Promise<object>` | `jev_observe` 的实际执行；`max` 为 `undefined` 时它自己用缺省值 |
 | `./gif-recorder.js` | `recordAction` | `(s: Session, tabId: number, tool: 'computer' \| 'navigate', params: object, result: object) => Promise<void>`，永不 reject | 录制开启时给动作存帧 |
-| `./gif-recorder.js` | `gifCreator` | `(params: object, s: Session, tabId: number) => Promise<{ output: string }>` | `gif_creator` 的实际执行 |
+| `./gif-recorder.js` | `gifCreator` | `(params: object, s: Session, tabId: number, signal?: AbortSignal) => Promise<{ output: string }>` | `gif_creator` 的实际执行 |
 | `./input.js` | `click` | `(tabId, x, y, button: 'left' \| 'right', count: number, modifiers: number, before?: () => unknown, signal?: AbortSignal) => Promise<unknown>` | 点击；坐标已是视口像素。`before` 在鼠标按下前被调用，抛错则中止按下并 reject。`signal` 在按下期间中止时，目标不会被点到 |
-| `./input.js` | `hover` | `(tabId, x, y) => Promise<unknown>` | 悬停 |
+| `./input.js` | `hover` | `(tabId, x, y, signal?: AbortSignal) => Promise<unknown>` | 悬停 |
 | `./input.js` | `type` | `(tabId, text: string, signal?: AbortSignal) => Promise<unknown>` | 输入文字 |
-| `./input.js` | `key` | `(tabId, chord: string) => Promise<unknown>` | 按下并抬起一个键 / 组合键 |
-| `./input.js` | `wheel` | `(tabId, x, y, deltaX: number, deltaY: number) => Promise<unknown>` | 滚轮，像素 |
+| `./input.js` | `key` | `(tabId, chord: string, signal?: AbortSignal) => Promise<unknown>` | 按下并抬起一个键 / 组合键 |
+| `./input.js` | `wheel` | `(tabId, x, y, deltaX: number, deltaY: number, signal?: AbortSignal) => Promise<unknown>` | 滚轮，像素 |
 | `./input.js` | `drag` | `(tabId, from: [number, number], to: [number, number], signal?: AbortSignal) => Promise<void>` | 拖动 |
 | `./input.js` | `modifierMask` | `(names: string) => number`，同步 | 把形如 `ctrl+shift` 的修饰键名换成掩码 |
 | `./input.js` | `isZoomChord` | `(chord: string) => boolean`，同步 | 判断某个键是不是页面缩放快捷键 |
 | `./background-tab.js` | `withBackground` | `<T>(tabId, fn: () => Promise<T>) => Promise<T>` | 让标签在后台 / 最小化窗口里也能被操作；返回 `fn` 的结果、透传其错误 |
+| `./background-tab.js` | `withAwake` | `<T>(tabId, fn: () => Promise<T>) => Promise<T>` | 标签被冻结时唤醒后执行 `fn`；被卸载时 reject `tab_discarded` |
 | `./background-tab.js` | `wakeHidden` | `(tabId) => Promise<void>`，永不 reject | 隐藏标签截图前先唤醒渲染 |
 | `./background-tab.js` | `beginClickInterception` | `(tabId) => Promise<Token \| null>`，永不 reject | 点击前武装「拦截新标签」；`Token` 不透明，本模块只原样交回 |
 | `./background-tab.js` | `abortClickInterception` | `(token: Token \| null) => Promise<void>`，永不 reject | 点击失败时撤销 |
@@ -64,15 +68,16 @@
 | `./background-tab.js` | `newTabNote` | `(ids: number[]) => string`，同步 | 把新开标签 id 变成给代理看的附注（无新标签时为空串） |
 | `./frames.js` | `parseRef` | `(ref: string) => { frameId: number, ref: string }` | `ref` 形如 `ref_5` 或 `f2:ref_5`；前者 frame 为 0 |
 | `./frames.js` | `prefixRefs` | `(text: string, frameId: number) => string` | 给一段 `read_page` 输出里的编号加上 frame 前缀；`frameId` 为 0 时原样返回 |
-| `./frames.js` | `scanAll` | `(tabId, args: unknown[]) => Promise<{ frameId: number, result: ScanResult }[]>` | 每个 frame 扫一次页面，主 frame（`frameId` 0）在最前 |
-| `./frames.js` | `inPage` | `(tabId, op: string, args: unknown[], frameId?: number) => Promise<any>` | 在指定 frame（缺省主 frame）里调页内函数 |
-| `./frames.js` | `callOnRef` | `(tabId, ref: string, op: string, args: unknown[]) => Promise<any>` | 在 `ref` 所属 frame 里调页内函数 `op`，第一个实参由它换成本地编号 |
+| `./frames.js` | `scanAll` | `(tabId, args: unknown[]) => Promise<{ frameId: number, result: ScanResult, partial?: true }[]>` | 每个 frame 扫一次页面，主 frame（`frameId` 0）在最前。`partial: true` = 有 iframe 没回应，只有主 frame。整批里没有主 frame 的结果时单独再问一次；还是没有就 reject，不返回空列表 |
+| `./frames.js` | `inPage` | `(tabId, op: string, args: unknown[], frameId?: number, ms?: number) => Promise<any>` | 在指定 frame（缺省主 frame）里调页内函数；`ms` 为上限，会改页面的传 `timeLeft(signal)` |
+| `./frames.js` | `callOnRef` | `(tabId, ref: string, op: string, args: unknown[], ms?: number) => Promise<any>` | 在 `ref` 所属 frame 里调页内函数 `op`，第一个实参由它换成本地编号 |
 | `./frames.js` | `locateRef` | `(tabId, ref: string, opts?: { scrollOnly?: boolean }) => Promise<[number, number]>` | 把元素滚到视野中并返回其中心点（主页面视口像素）；找不到时 reject。元素没有可见区域时 reject `element_not_visible`，给了 `scrollOnly: true` 时不为此报错 |
 | `./screenshot.js` | `toViewport` | `(tabId, point: [number, number], action: string) => [number, number]`，同步 | 把代理看到的截图坐标换成视口坐标；越界等同步抛错，本模块原样透传 |
-| `./screenshot.js` | `screenshot` | `(tabId, scale: unknown, guard: Guard) => Promise<{ base64: string, format: 'png' \| 'jpeg', width, height, frameWidth, frameHeight }>` | 截整个视口；`width`/`height` 是返回图尺寸，`frameWidth`/`frameHeight` 是视口帧尺寸 |
+| `./screenshot.js` | `screenshot` | `(tabId, scale: unknown, guard: Guard, sessionId?: string) => Promise<{ base64: string, format: 'png' \| 'jpeg', width, height, frameWidth, frameHeight }>` | 截整个视口；`width`/`height` 是返回图尺寸，`frameWidth`/`frameHeight` 是视口帧尺寸 |
 | `./screenshot.js` | `zoom` | `(tabId, region: unknown, scale: unknown, guard: Guard) => Promise<{ base64, format, width, height }>` | 截指定区域；区域是否合法由它判断 |
 | `./screenshot.js` | `cacheImage` | `(sessionName: string, base64: string, format: string) => string` | 缓存截图供之后 `upload_image` 取用，返回图片 id |
-| `./screenshot.js` | `beginBatch` / `endBatch` | `() => void` | 圈出 `browser_batch` 的一批调用 |
+| `./screenshot.js` | `beginBatch` / `endBatch` | `(sessionId?: string) => void` | 圈出 `browser_batch` 的一批调用，按会话分开 |
+| `./screenshot.js` | `endAllBatches` | `() => void` | 连接断开时结束所有批次 |
 | `./logs.js` | `readConsole` / `readNetwork` | `(params, s: Session, g?: Guard) => Promise<object>` | 两个读日志工具的实际执行 |
 | `./find-ai.js` | `findAi` | `(params: { query, pageContent }) => Promise<{ enabled: false } \| { enabled: true, text }>` | `find_ai` 方法原样委托，错误原样透传（见 `specs/find-ai.md`） |
 | `./page-tools.js` | `javascriptTool` / `fileUpload` / `uploadImage` | `(params, s: Session, g?: Guard) => Promise<object>` | 对应三个工具的实际执行 |
@@ -110,7 +115,7 @@
 
 | 情形 | 结果 |
 |---|---|
-| `method` 为 `session_closed` | 结束该会话的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
+| `method` 为 `session_closed` | 中止该会话进行中的调用（从收到那一刻算起，包括还在登记会话、准入的），结束它的全部任务守卫、清除其 Stop 标记（第 5 节），返回 `closeSession(sessionId)` 的结果；不调用 `beginCall` |
 | `method` 为 `tabs_close_group`，且有会话号 | 返回 `closeGroup(sessionId)` 的结果；不调用 `beginCall`（否则会先补出一个空白页），不受 Stop 标记影响。没有会话号时按下一行报 `unknown_method` |
 | 方法名不在第 7 节表中 | reject `unknown_method`；不开会话 |
 | 没有 `sessionId` | 只用 `params` 直接执行该方法并返回它的结果；不登记会话、不准入、不挂指示器、不起守卫，也不受 Stop 标记影响。这条路径只用于 `connect_request`、`connect_cancel`、`hello`，其他方法在无会话时的行为不约束 |
@@ -133,6 +138,33 @@
 
 方法名大小写敏感，必须与第 7 节完全一致。
 
+要页面回应的方法（受弹窗影响的那些，`navigate` 除外）在 `withAwake(标签, …)` 里执行：标签被浏览器冻结时先唤醒，被卸载时立即报 `tab_discarded`。`navigate` 不需要旧页面回应，被卸载的标签也能打开新地址。
+
+### 4.3 时限
+
+规则见 `specs/limits.md`。
+
+| 情形 | 结果 |
+|---|---|
+| 上限 | `callLimitMs(method, params)`；给了 `expiresAt` 时，再和「到 `expiresAt` 还剩多久」取较小值 |
+| 到时没做完 | 中止本次调用的 `signal`，立即 reject `call_timeout`。message 说明做完了哪几步、卡在哪一步；`computer` 的动作还说明输入发没发出去 |
+| 中止不了的方法（`javascript_tool`、`webmcp_call`、`tabs_close_group`）到时没做完 | 同上，但 message 说已经开始的部分可能还会做完（含 `may still finish`），不说已经停下 |
+| 超时之后，卡住的那一步又恢复了 | 不再做后面的动作：不点击、不按键、不滚动、不拖动、不刷新、不改窗口大小。登记会话期间就已超时的，方法不执行。排在页面里还没跑的脚本也作废（`timeLeft`）。不影响之后的调用：那次调用的内部任务就算一直没结束，同一标签照样能读、能操作 |
+| 收到时已经过了 `expiresAt`（扩展睡过去了，server 早已报错） | reject `call_expired`，什么都不做，不调用任何依赖 |
+| 上一行的例外 | `session_closed`、`batch_end`、`jev_task_release`、`connect_cancel` 是收尾用的，晚到也照做 |
+| 里层先超时（`browser_timeout` / `cdp_timeout` / `page_loading`） | `code` 不变；`computer` 的 message 后面补上走到了哪一步 |
+| 超时之后 | 本会话后续调用照常执行，不需要重连；不影响别的会话 |
+
+**不自动重试**有副作用的动作（点击、输入、滚动、拖动、执行页面工具），由代理读过页面后决定。
+
+### 4.4 和 native host 的连接（`background.js`）
+
+| 情形 | 结果 |
+|---|---|
+| 回复 | 只发回请求来的那条连接。重连后的 host 会重新编号，发到新连接上就成了别的调用的结果 |
+| 连接断开 | 立即 `dropConnection()`：中止所有进行中的调用（包括还在登记会话、准入的），结束所有没结束的批次，放掉全部任务守卫。没人在等结果了，不能事后才点下去。这不算用户点的 Stop，重连后同一会话照常可用 |
+| 重连 | 断开后隔 1、3、10 秒各试一次；仍不行就交给 30 秒一次的看门狗。收到任何消息后重新计数 |
+
 ## 5. 任务守卫与 Stop 标记
 
 `jev_task_guard`：MCP 程序为每个 `jev_task` 任务发出一次、直到任务收尾才返回的调用，使该会话在整个任务期间始终有一个可被 Stop 的进行中调用。
@@ -154,7 +186,7 @@
 
 | 字段 | 值 |
 |---|---|
-| `profileId` | 本浏览器配置的稳定标识：存储里已有就原样返回（不重写存储）；没有就生成一个新的非空字符串并存下，之后每次返回同一个。两次并发的首次调用生成两个不同值：不约束 |
+| `profileId` | 本浏览器配置的稳定标识：存储里已有就原样返回（不重写存储）；没有就生成一个新的非空字符串并存下，之后每次返回同一个。几次并发的首次调用共用同一次读写，拿到的是同一个：否则每个会话记着不同的编号，存下来的只有最后一个，别的会话会以为浏览器断了 |
 | `platform` | `chrome.runtime.getPlatformInfo()` 的 `os` |
 | `profileName` | 存储里的昵称；没有则空串 |
 | `email` | `profileEmail()` 的结果 |
@@ -253,6 +285,7 @@
 | 主 frame 结果带 `error` | reject Error，`code` 为页面给的 `errorCode`（页面没给时 `code` 不约束），message 含页面错误文字 |
 | 有子 frame 且其结果无 `error`、`pageContent` 非空 | 子 frame 内容接在主 frame 内容后面：二者之间有换行；子 frame 内容前有一行标题行（自定，含 `f<frameId>` 字样，用于说明下面是哪个 iframe）；子 frame 内容里的编号经 `prefixRefs(内容, frameId)` 加前缀。主 frame 内容为空串时，结果不以换行开头 |
 | 子 frame 结果带 `error`，或 `pageContent` 为空串 | 整个跳过，不出现标题行，也不出现它的任何内容 |
+| 主 frame 结果带 `partial: true` | 末尾加一行，说明有 iframe 没回应、没有列出 |
 | 紧凑清单 `compact`（每行行首是 `ref_`） | 各 frame 的清单按「主 frame 在前」用单个换行拼接（主 frame 没有清单而子 frame 有时，不带前导换行）；子 frame 每一行行首的 `ref_` 前加 `f<frameId>:`。主 frame 以外的其他字段（如 `viewport`）都取主 frame 的 |
 | 带 `ref_id` | 只扫那个编号所在的 frame：`inPage(tabId, 'scan', [选项], frameId)`，`选项.refId` 为 `parseRef(ref_id).ref`（本地编号）。不调用 `scanAll`。结果里 `pageContent` 的编号经 `prefixRefs` 加上所在 frame 的前缀；`compact` 存在且 `frameId` 非 0 时，同样把每行行首 `ref_` 改成 `f<frameId>:ref_`；`frameId` 为 0 时都不加前缀。结果带 `error` → 同上抛错（`code` 取 `errorCode`，如 `ref_stale`） |
 | 视口外的数量 | 各 frame 结果里 `offscreen` 之和大于 0 → 结果带 `offscreen`（该和）；否则没有这个字段 |
@@ -347,14 +380,14 @@
 | 方法 | 行为 |
 |---|---|
 | `tabs_context_mcp` | 先处理任务名：`params.session_name` 是字符串 → `setTask(s, session_name)`；否则 `params.default_name` 是字符串 → `setTask(s, default_name, false)`；都不是则不调用。再 `listTabs(s)` 得到标签数组，返回 `{ availableTabs, tabGroupId: s.groupId, initialTabId: s.mainTabId }`。`availableTabs` 与原数组同序，每项 `{ tabId: 标签 id, title: redactTitle(标题, 地址), url: redactUrl(地址) }`；其中「地址」见下表；标题缺省按 `''`；`redactTitle` 的第二个参数是未脱敏的地址。 |
-| `tabs_create_mcp` | `listTabs(s)` 为空（会话标签已全关）→ `reopen(s)`，返回 `{ tabId: reopen 的结果, title: '', url: 'about:blank' }`，不再另开标签。否则在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入 |
-| `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
+| `tabs_create_mcp` | `listTabs(s)` 为空（会话标签已全关）→ `reopen(s)`，返回 `{ tabId: reopen 的结果, title: '', url: 'about:blank' }`，不再另开标签。否则在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入。`joinGroup` 失败时关掉刚开的标签，再抛出原错误 |
+| `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。浏览器没回话（`browser_timeout`）时查一次标签：还在 → reject `tab_not_closed`；已经没了 → 照常返回。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
 | `navigate` | `navigate(tabId, params, signal)`（`params` 内容原样交给它）；成功后 `recordAction(s, tabId, 'navigate', params, 结果)` 并等它完成；返回 `{ tabId, ...结果 }`，若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具则另附非空字符串 `webmcpHint`（探测异常静默忽略）。失败：错误透传，不记帧 |
 | `jev_observe` | `observe(tabId, { max: params.max }, signal)`——对象里只有 `max` 这一个键，`params.max` 没给就是 `undefined`（不代为填缺省）；结果**原样**返回，不加 `tabId` |
-| `gif_creator` | `gifCreator(params, s, tabId)`；返回 `{ tabId, ...结果 }` |
-| `batch_begin` / `batch_end` | 分别调一次 `beginBatch()` / `endBatch()`，返回 `{}`。这对调用供 MCP 的 `browser_batch` 圈定一批；批内截图的坐标上下文何时生效由截图模块处理，本模块只负责开关 |
-| `javascript_tool` | `javascriptTool(params, s, 守卫)`，结果原样返回 |
-| `file_upload` / `upload_image` | `fileUpload(params, s, 守卫)` / `uploadImage(params, s, 守卫)`，结果原样返回 |
+| `gif_creator` | `gifCreator(params, s, tabId, signal)`；返回 `{ tabId, ...结果 }` |
+| `batch_begin` / `batch_end` | 分别调一次 `beginBatch(s.id)` / `endBatch(s.id)`，返回 `{}`。这对调用供 MCP 的 `browser_batch` 圈定一批；批内截图的坐标上下文何时生效由截图模块处理，本模块只负责开关 |
+| `javascript_tool` | `javascriptTool(params, s, 守卫, signal)`，结果原样返回 |
+| `file_upload` / `upload_image` | `fileUpload(params, s, 守卫, signal)` / `uploadImage(params, s, 守卫, signal)`，结果原样返回 |
 | `read_console_messages` / `read_network_requests` | `readConsole(params, s, g)` / `readNetwork(params, s, g)`，其中 `g` 恒为 `undefined`（不守卫）；结果原样返回 |
 | `set_viewport` | 与 `resize_window` 相同。0.2.6 起的 server 用这个名字，旧插件会报 `unknown_method`，不会假装成功 |
 | `resize_window` / `set_viewport` / `upload_stash` | `resizeWindow(params, signal)` / 同左 / `uploadStash(params)`，结果原样返回 |
@@ -383,6 +416,7 @@
 | 滚动每格 | 100 像素 | 浏览器滚轮一格的常用像素数 |
 | 滚动缺省格数 | 3 | MCP 对代理公布的缺省 |
 | 滚轮兜底 | 6000 毫秒 | 项目自定，见第 9.4 节 |
+| 附带的 WebMCP 提示 | 2500 毫秒 | 项目自定：只是顺带的提示，等不到就不附，不能拖慢读页和导航 |
 | 刷新键清单 | 见 9.3 | Chrome 公开的刷新快捷键 |
 | 连接窗口类型 | popup、获得焦点 | 项目自定：让用户一眼看到并及时确认；尺寸自定 |
 

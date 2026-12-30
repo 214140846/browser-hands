@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `errorCode` | 函数 | `e: unknown` | `unknown`：通常为字符串错误码；入参自带真值非兜底 code 时原样返回其值（可为数字等） |
 | `toError` | 函数 | `e: unknown` | `{ code: unknown（同 errorCode）, message: string, hint?: unknown }` |
-| `INJECT_TIMEOUT_MS` | 数值常量 | — | `45000` |
+| `INJECT_TIMEOUT_MS` | 数值常量 | — | `30000` |
 | `pageLoadingError` | 函数 | `ms: number` | `Error`，额外带 `code: 'page_loading'` |
 | `withTimeout` | 函数 | `promise: Promise<T>`, `ms: number`, `makeError: (ms: number) => unknown` | `Promise<T>` |
 
@@ -82,11 +82,16 @@
 | `tab_not_found` | Tab not found, probably closed. Use tabs_context_mcp to see current tab ids. |
 | `debugger_detached` | The debugger connection dropped (e.g. the user opened DevTools). Retry once. |
 | `debugger_attach_failed` | Cannot attach the debugger. Close DevTools on this tab, or check for another debugging tool using it. |
+| `tab_not_closed` | answer_dialog cannot answer this. To discard the changes, close it again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, ask the user to save them now: the tab may be closed when your session ends. |
 | `page_navigated_or_closed` | The page navigated or closed mid-action. Run read_page to get the current page first. |
-| `page_loading` | The page is still loading or navigating. Wait a moment and retry. |
+| `page_loading` | The page is still loading, navigating or busy. Read the page before you repeat a click or typing: it may have taken effect. |
 | `chrome_protected_page` | Built-in browser pages cannot be controlled. Navigate to an http(s) page first. |
 | `blocked_by_other_extension` | This page is protected by another extension and cannot be controlled. |
-| `cdp_timeout` | The page may be unresponsive. Retry, or reload it with navigate. |
+| `cdp_timeout` | The page may be unresponsive. Read it before you repeat anything: the action may have taken effect. If it stays unresponsive, reload it with navigate. |
+| `browser_timeout` | The browser itself did not answer. Read the page before you repeat anything, then retry. If it keeps happening, ask the user to restart the browser. |
+| `call_timeout` | Read the page to see what already took effect, then do only what is still needed. |
+| `call_expired` | The extension was busy or asleep. Nothing happened, so it is safe to send the call again. |
+| `tab_discarded` | The browser unloaded this background tab to save memory. Reload it with navigate, then read the page again: old refs and coordinates no longer work. |
 | `input_invalid` | Invalid input value. Fix it using the format or options given in the error. |
 | `element_unsupported` | The target is not a fillable form control. Use read_page to find the input, select or textarea. |
 | `element_not_visible` | The element is hidden or collapsed. Open the menu or section that contains it, or act on its visible label instead; a hidden checkbox, select or text field can still be set with form_input. |
@@ -108,9 +113,11 @@
 
 英文，结构：「Page script did not respond within {ms}ms; the page is probably busy or still navigating (possibly from the previous action). Retry shortly.」其中 `{ms}` 替换为传入数字。
 
+超时类的建议（`page_loading`、`cdp_timeout`、`browser_timeout`、`call_timeout`）一律先叫代理读页面，不直接叫它重试：超时不等于没做，直接重试会点两次。
+
 ## 6. 常量来由
 
-- `INJECT_TIMEOUT_MS = 45000`：沿用 Claude in Chrome 扩展公开行为里对页面脚本注入的等待上限（45 秒）。取这么长是因为重页面、慢网络下首次注入可能要几十秒，太短会把「正在加载」误报成失败；超过它基本可判定页面卡死或在跳转，交给 `page_loading` 让代理稍后重试。
+- `INJECT_TIMEOUT_MS = 30000`：重页面、慢网络下注入可能要十几秒，太短会把「正在加载」误报成失败；又要短于整次调用的 45 秒（`specs/limits.md`），这样由它报出具体原因 `page_loading`，而不是笼统的整次超时。
 - 兜底码三个：分别对应「未分类内部错误」「坐标 / 鼠标键盘动作失败」「工具执行时抛异常」这三种只表示失败、不表示原因的场景，因此需要再看报错正文。
 - 「新增 `navigated_away`」：原参照实现只有「调用中途被拦截导航」且依赖站点分类，本项目改为与站点无关的「调用中途离开原站点」。
 - 去掉了权限、遥测相关错误码：本项目不做权限弹窗和遥测。

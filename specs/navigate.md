@@ -15,6 +15,7 @@
 | 模块 | 导出 | 签名 | 本模块依赖它的什么 |
 |---|---|---|---|
 | `./debugger.js` | `attach` | `(tabId: number) => Promise<void>`，挂不上时 reject | 挂不上（reject）→ 本次调用不使用 `withDebugger`、不拦截确认框，导航照常 |
+| `./limits.js` | `api` | 见 `specs/limits.md` | 所有 `chrome.tabs.*` 调用都有上限 |
 | `./debugger.js` | `withDebugger` | `<T>(tabId: number, fn: () => Promise<T>) => Promise<T>`，占用与释放调试器由它自己负责，返回 `fn` 的结果 | `attach` 成功时，整个「发起导航 + 等待」放在其中执行；本模块不自行释放调试器 |
 | `./debugger.js` | `send` | `(tabId: number, method: string, params?: object) => Promise<any>`，失败 reject | 发 CDP `Page.handleJavaScriptDialog`（参数 `{ accept: boolean }`）答复确认框 |
 | `./debugger.js` | `onDebuggerEvent` | `(handler: (tabId: number, method: string, params: any) => void) => void`，注册后每个 CDP 事件都会回调 | 收 `Page.javascriptDialogOpening`、`Page.frameNavigated`、`Page.navigatedWithinDocument` |
@@ -86,6 +87,10 @@
 答复一律通过 `send(tabId, 'Page.handleJavaScriptDialog', { accept })`，每个确认框恰好一次。
 
 ## 6. 等待：页面切换与加载
+
+标签已被浏览器卸载（`discarded: true`）时不挂调试器，直接打开新地址：里面没有页面，调试命令只会等到超时。
+
+挂调试器可能要等好几秒，发起导航之前再查一次 `signal`：期间已超时或被 Stop 的，不再导航。
 
 一次调用分两段等待，均不产生超时错误码，到上限就静默往下走：
 

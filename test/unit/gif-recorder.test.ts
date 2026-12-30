@@ -691,3 +691,18 @@ describe('export：拖放到页面', () => {
     expect(f.state.log).toContain('close')
   })
 })
+
+describe('合成期间整次调用已中止（超时、断线、Stop）', () => {
+  test.each([['拖到页面', { coordinate: [10, 10] }], ['存成文件', { download: true }]])('%s：不再做，帧留着可重试', async (_n, where) => {
+    const s = fresh()
+    await start(s)
+    await act(s, 'left_click', { coordinate: [10, 10] })
+    const before = [f.state.injections.length, f.state.log.filter((x: string) => x === 'download').length]
+    const c = new AbortController()
+    const p = caught(gifCreator({ action: 'export', ...where }, s, TAB, c.signal))
+    c.abort()
+    expect((await p).code).toBe('stopped')
+    expect([f.state.injections.length, f.state.log.filter((x: string) => x === 'download').length]).toEqual(before)
+    expect((await gif(s, 'stop_recording')).output).toMatch(/[1-9]/)
+  })
+})

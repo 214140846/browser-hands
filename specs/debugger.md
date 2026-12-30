@@ -50,7 +50,7 @@
 ### 运行环境约定（单测替身照此实现）
 
 - `chrome.debugger.attach / detach / sendCommand` 走回调形式，失败经回调期间的 `chrome.runtime.lastError` 表达。
-- `chrome.tabs.get(id)` 返回 Promise，取不到时 reject；`chrome.scripting.executeScript` 返回 Promise。
+- `chrome.tabs.get(id)` 返回 Promise，取不到时 reject；`chrome.scripting.executeScript` 返回 Promise。两者都有 10 秒上限（`limits.js` 的 `api`）。
 - 计时一律用全局 `setTimeout` / `clearTimeout`，当前时间用 `Date.now()`（单测会替换这三者以推进时间）。
 - 除挂载超时、命令超时、空闲计时、外部扩展拦截后的退避、`inject.delayMs` 这五处外，不使用任何定时等待（成功路径只经过 Promise 与 Chrome 回调）。
 
@@ -80,6 +80,7 @@
 | Chrome 报外部扩展 iframe 拦截（`Cannot access a chrome-extension:// URL of different extension`） | 见下方「外部扩展拦截」 |
 | Chrome 报其他错误 | reject `debugger_attach_failed`，不等待、不重试，记入失败记忆 |
 | 某一次挂载尝试 8 秒内 Chrome 不回应 | reject `debugger_attach_failed`，记入失败记忆。8 秒按每次尝试单独计（外部扩展拦截后的每次重试各有 8 秒）；某次重试超时即以超时结束，不再继续重试 |
+| 超时之后 Chrome 才挂上（或回 `already attached`） | 立即清除失败记忆；本模块没有记着挂上、也没有挂载在进行时断开，不留调试横幅 |
 
 scheme 判断大小写敏感（Chrome 给出的地址 scheme 本就是小写）；其他 scheme（如 `file:`、`data:`、`chrome-search:`）不算受保护。
 
@@ -155,7 +156,7 @@ scheme 判断大小写敏感（Chrome 给出的地址 scheme 本就是小写）�
 
 | 情形 | 结果 |
 |---|---|
-| `detach(tabId)` | 取消该标签空闲计时，`isAttached` 立即为假，请 Chrome 断开；Chrome 报错也正常 resolve |
+| `detach(tabId)` | 取消该标签空闲计时，`isAttached` 立即为假，请 Chrome 断开；Chrome 报错、或 10 秒没回应，都正常 resolve（断不开也不能拖住会话收尾） |
 | `detachIfFree(tabId)` | 挂着、没有任务在用、没被 hold 时等同 `detach`；否则什么都不做 |
 | `isAttached(tabId)` | 只看本模块记账，不问 Chrome。扩展重启后到下次挂上之前为假 |
 | Chrome `onEvent` 带 tabId | 同步按登记顺序调用每个 `onDebuggerEvent` 订阅者 `(tabId, method, params)`；某个抛错不影响其他 |

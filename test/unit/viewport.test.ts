@@ -54,6 +54,17 @@ describe('emulateViewport', () => {
     expect(sent(t, 'Emulation.setDeviceMetricsOverride').at(-1).params).toEqual({ width: 375, height: 812, deviceScaleFactor: 0, mobile: false })
     expect(sent(t, 'Emulation.setTouchEmulationEnabled').at(-1).params.enabled).toBe(true)
   })
+  test('查缩放时浏览器没回话：如实报没回话，不当成 100% 去发错误的尺寸', async () => {
+    const t = tab()
+    const getZoom = fake.api.tabs.getZoom
+    fake.api.tabs.getZoom = () => new Promise(() => {})
+    try {
+      expect((await caught(drive(emulateViewport(t, 375, 812), 10000))).code).toBe('browser_timeout')
+    } finally {
+      fake.api.tabs.getZoom = getZoom
+    }
+    expect(sent(t, 'Emulation.setDeviceMetricsOverride')).toEqual([])
+  })
   test('页面缩放 110%：换算后 innerWidth 仍是 375', async () => {
     page.zoom = 1.1
     const t = tab()

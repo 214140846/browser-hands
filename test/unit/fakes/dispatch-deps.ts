@@ -99,6 +99,7 @@ export function makeFakes() {
     ...quiet('', ['wakeHidden', 'abortClickInterception']),
     ...group('', {
       withBackground: async (_tabId: number, fn: Fn) => fn(),
+      withAwake: async (_tabId: number, fn: Fn) => fn(),
       beginClickInterception: async (tabId: number) => ({ armedOn: tabId }),
       finishClickInterception: async () => state.newTabs,
       newTabNote: (ids: number[]) => (ids.length ? ` ~NOTE[${ids.join('/')}]~` : ''),
@@ -148,6 +149,7 @@ export function makeFakes() {
   const screenshotModule = group('', {
     beginBatch: () => {},
     endBatch: () => {},
+    endAllBatches: () => {},
     cacheImage: () => `pic_${++state.imageSeq}`,
     screenshot: async () => ({ base64: 'SHOTB64', format: 'jpeg', width: 640, height: 480, frameWidth: 1280, frameHeight: 960 }),
     zoom: async () => ({ base64: 'ZOOMB64', format: 'png', width: 321, height: 123 }),

@@ -3,13 +3,14 @@ import { send } from './debugger.js'
 import { KEYS, MAC_COMMANDS } from './keys.js'
 import { checkAbort } from './abort.js'
 import { withTimeout } from './errors.js'
+import { api, limited } from './limits.js'
 import { domClick, domHover, domWheel, domText, domKey } from './dom-input.js'
 
 // ---------- 设置项：点击方式 ----------
 let useDom = false
 const modeReady = (async () => {
   try {
-    const got = await chrome.storage.local.get('clickMode')
+    const got = await limited('chrome.storage.local.get', () => chrome.storage.local.get('clickMode'))
     useDom = got?.clickMode === 'dom'
   } catch {
     useDom = false
@@ -35,7 +36,7 @@ async function route(viaCdp, viaDom) {
 // ---------- 平台 ----------
 let macPromise = null
 export function isMac() {
-  macPromise ??= chrome.runtime.getPlatformInfo().then((p) => p?.os === 'mac')
+  macPromise ??= api.runtime.getPlatformInfo().then((p) => p?.os === 'mac', () => ((macPromise = null), false))
   return macPromise
 }
 
@@ -142,14 +143,14 @@ export function click(tabId, x, y, button = 'left', count = 1, modifiers = 0, be
   )
 }
 
-export function hover(tabId, x, y) {
-  return route(() => mouseEvent(tabId, 'mouseMoved', x, y, { buttons: 0 }), () => domHover(tabId, x, y))
+export function hover(tabId, x, y, signal) {
+  return route(() => mouseEvent(tabId, 'mouseMoved', x, y, { buttons: 0 }), () => domHover(tabId, x, y, signal))
 }
 
-export function wheel(tabId, x, y, deltaX, deltaY) {
+export function wheel(tabId, x, y, deltaX, deltaY, signal) {
   return route(
     () => mouseEvent(tabId, 'mouseWheel', x, y, { deltaX, deltaY }),
-    () => domWheel(tabId, x, y, deltaX, deltaY),
+    () => domWheel(tabId, x, y, deltaX, deltaY, signal),
   )
 }
 
@@ -215,7 +216,7 @@ export function type(tabId, text, signal) {
         await pressKey(tabId, def, shift ? 8 : 0)
       }
     },
-    () => domText(tabId, text),
+    () => domText(tabId, text, signal),
   )
 }
 
@@ -238,7 +239,7 @@ function parseChord(chord) {
   return { mask, def }
 }
 
-export function key(tabId, chord) {
+export function key(tabId, chord, signal) {
   return route(
     async () => {
       if (!chord.includes('+')) {
@@ -253,7 +254,7 @@ export function key(tabId, chord) {
       }
       return pressKey(tabId, def, mask, commands)
     },
-    () => domKey(tabId, chord),
+    () => domKey(tabId, chord, signal),
   )
 }
 

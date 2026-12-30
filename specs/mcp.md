@@ -26,13 +26,14 @@
 |---|---|---|---|
 | `./paths` | `PROTOCOL_VERSION` | `number` | 与插件握手时报告的协议版本比对 |
 | `./browsers` | `explainNoBrowser` | `() => Promise<string>` | 没有在线浏览器时给出的解释文字 |
-| `./browsers` | 类型 `Conn` | `{ call(method: string, params?: unknown, sessionId?: string): Promise<any> }` | 与插件通信。失败时 reject 一个 `Error`，其 message 通常形如 `code: 文字`；本模块只透传 message，不解析 |
-| `./registry` | `refresh` | `() => Promise<void>` | 每次需要浏览器前先等它扫完在线浏览器 |
+| `./browsers` | 类型 `Conn` | `{ call(method: string, params?: unknown, sessionId?: string): Promise<any> }` | 与插件通信。失败时 reject 一个 `Error`，其 message 通常形如 `code: 文字`；本模块只透传 message，不解析。每次调用都会在限定时间内有结果（见 8.4）。message 以 `no_reply`、`browser_gone` 开头时，本模块据此跳过收尾 |
+| `./registry` | `ready` | `() => Promise<void>` | 每次调用工具前先等它，见 `specs/registry.md` |
+| `./registry` | `refresh` | `() => Promise<void>` | 浏览器管理三工具先等它扫完在线浏览器 |
 | `./registry` | `refreshInfo` | `() => Promise<void>` | 重新握手刷新浏览器名称 / 邮箱 |
-| `./registry` | `pick` | `() => { browser: { conn: Conn, info: { protocolVersion: number, ... } } } \| { error: string, code?: string, none?: boolean }` | 选出本次要用的浏览器。`none: true` 表示一个都不在线（此时 `error` 为空串）；其他 `error` 是可直接给客户端看的文字 |
+| `./registry` | `pick` | `() => { browser: { conn: Conn, info: { protocolVersion: number, ... } } } \| { error: string, code?: string, none?: boolean }` | 选出本次要用的浏览器，规则见 `specs/registry.md`。`none: true` 表示一个都不在线；非空的 `error` 是可直接给客户端看的文字 |
 | `./registry` | `online` | `() => unknown[]` | 在线浏览器列表，只看长度是否为 0 |
 | `./registry` | `describe` | `() => string` | 在线浏览器的文字列表 |
-| `./registry` | `select` | `(deviceId: string) => void` | 选定浏览器；deviceId 不在线时同步抛 `Error` |
+| `./registry` | `select` | `(deviceId: string) => void` | 选定浏览器；deviceId 不在线时照样记下，并同步抛 `Error` |
 | `./registry` | `switchBrowser` | `(timeoutMs: number) => Promise<unknown \| null>` | 让用户在浏览器里点连接；超时返回 `null`，否则返回被选中的浏览器 |
 | `./find-local` | `parseTree` | `(pageContent: string) => rows` | 把无障碍树文本解析成行 |
 | `./find-local` | `findLocal` | `(rows, query: string) => candidates` | 本地关键词打分，返回候选（`ref`、`role`、`label`、`p`），不调任何模型 |
@@ -51,7 +52,7 @@
 | 插件方法 | 本模块发的参数 | 插件返回 |
 |---|---|---|
 | `tabs_context_mcp` | 附标签块时：默认名非空为 `{ default_name: 默认名 }`，否则 `{}`。客户端给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时，先多发一次只含这几个键中给了的那些（`{ session_name?, createIfEmpty?: true, new_window?: true }`）；`createIfEmpty` / `new_window` 为 `false` 或没给时不发该键 | `{ availableTabs: { tabId: number, title: string, url: string, dialog?: string }[], tabGroupId, initialTabId }` |
-| `tabs_close_group` | `{}` | `{ closedTabIds: number[] }` |
+| `tabs_close_group` | `{}` | `{ closedTabIds: number[], openTabIds?: number[] }`；`openTabIds` 是没关掉的，全关掉时没有这个键 |
 | `set_viewport` | `resize_window` 的参数原样 | `{ output, tabId }`。报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头，含 `chrome://extensions`，并说明什么都没改、不要改用 CDP |
 | `tabs_create_mcp` | `{}` | `{ tabId: number }` |
 | `tabs_close_mcp` | `{ tabId }` | `{ tabId: number }` |
@@ -124,8 +125,8 @@
 
 | 情形 | 结果 |
 |---|---|
-| 选浏览器之前 | `refresh()` 已完成（`refresh` 在 `pick` 之前被调用并等待） |
-| `pick` 返回 `none: true` | 结果为错误（`isError: true`），文字为 `explainNoBrowser()` 的返回；不发任何 `conn.call` |
+| 选浏览器之前 | `ready()` 已完成（`ready` 在 `pick` 之前被调用并等待） |
+| `pick` 返回 `none: true` | 结果为错误（`isError: true`），文字为 `explainNoBrowser()` 的返回，`error` 非空时放在它前面；不发任何 `conn.call` |
 | `pick` 返回 `error` | 结果为错误，文字为该 `error`；不发任何 `conn.call` |
 | `pick` 返回浏览器 | 用该浏览器执行 |
 
@@ -194,7 +195,7 @@
 | `tabs_context_mcp` | 给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时先发一次 `{ session_name?, createIfEmpty?: true, new_window?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
 | `tabs_create_mcp` | `tabs_create_mcp`，`{}` | 说明新建了标签并含新标签 id（十进制），后接标签块 |
 | `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块 |
-| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
+| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。插件返回的 `openTabIds` 非空时不说已关掉整组：分别列出关掉的和还开着的 id，写明多半是页面在问「Leave site?」、`answer_dialog` 答不了它、标签仍归本会话、怎样丢弃内容再关（先重试，还开着就 `navigate` 加 `force: true` 后再关），以及会话结束时标签可能被关掉、内容重要就请用户先保存或自己关；结果不算错误。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
 
 ### 6.2 读页面
 
@@ -218,7 +219,7 @@
 | 步骤结果（可观察） | 要求 |
 |---|---|
 | 向插件读页 | 发 `read_page`，参数为 `{ filter: 'all', tabId: 客户端给的 tabId }`（客户端没给 `tabId` 时该键值为 `undefined`，即无标签 id）；不再额外查标签清单 |
-| 小模型 | 读页后发 `find_ai`，参数 `{ query, pageContent }`。回复 `enabled: true` → 文字 = 回复的 `text`（先），后接标签块，不再本地打分；回复缺 `enabled` 或为假 → 走下一行的本地路径；插件报错 → 原样作为错误结果（不退回本地），不附标签块；插件报 `unknown_method`（旧版插件）→ 视为未启用 |
+| 小模型 | 读页后发 `find_ai`，参数 `{ query, pageContent }`。回复 `enabled: true` → 文字 = 回复的 `text`（先），后接标签块，不再本地打分；回复缺 `enabled` 或为假 → 走下一行的本地路径；整页内容放不进一条消息（`message_too_large`）→ 走下一行的本地路径，代理没法拆这份数据；插件报错 → 原样作为错误结果（不退回本地），不附标签块；插件报 `unknown_method`（旧版插件）→ 视为未启用 |
 | 页面行（未启用时） | 对 `pageContent` 依次 `parseTree`、`findLocal(rows, query)`（`query` 为客户端的 `query` 参数） |
 | 成功（`formatFind` 返回 `ok: true`） | 文字含 `formatFind` 给的 `text`（先），后接标签块（带执行所在标签） |
 | 失败（`formatFind` 返回 `ok: false`） | 结果为错误，文字含 `formatFind` 给的 `error`；前缀自定；**不附标签块** |
@@ -252,14 +253,29 @@
 | 开始 | 先向插件发 `batch_begin`（`{}`） |
 | 每项 | 按顺序执行，每项的处理与它作为独立工具调用时一致（包括 `file_upload` 的分段、`find` 的本地查找流程），区别是：**项内不附标签块**（含 `tabs_context_mcp` 项本身：它在批内没有标签块文字） |
 | 一项成功 | 结果里加一个文字块，含该项的输出文字（可去首尾空白；块的排版、是否带序号 / 工具名自定）；该项若产生图片（`computer`），图片块紧跟在这个文字块之后 |
-| 一项抛错 | 加一个文字块，含该项错误的 message 和「后面还有几项没执行」的十进制数（0 也要写），之后**停止**，剩余项不执行；它前面有已执行的项时，还要说明那些项已经执行、不要重做；错误码以 `dialog_` 开头时，改为叫代理先处理弹窗、再只发没执行的项，不能叫它从这一项重来；整个结果 `isError: true`。该文字块里除「未执行条数」外不得出现其他独立数字（以 `\b` 单词边界计） |
-| 结束 | 无论全部成功还是中途出错，都向插件发 `batch_end`（`{}`）；`batch_end` 自身失败被忽略。批结束后（成功或出错），后续独立调用恢复附标签块 |
-| 末尾 | 在所有项之后追加**一个**标签块文字块（只此一次）。协议版本不一致时再追加一个提醒文字块 |
+| 一项抛错 | 加一个文字块，含该项错误的 message 和「后面还有几项没执行」的十进制数（0 也要写），之后**停止**，剩余项不执行；它前面有已执行的项时，还要说明那些项已经执行、不要重做；错误码以 `dialog_` 开头时，改为叫代理先处理弹窗、再只发没执行的项，不能叫它从这一项重来；错误码是 `no_reply`、`browser_gone`、`call_timeout`、`browser_timeout`、`cdp_timeout`、`page_loading`（超时，动作可能已生效）时，改为叫代理先读页面、再只发仍需要的项；整个结果 `isError: true`。该文字块里除「未执行条数」外不得出现其他独立数字（以 `\b` 单词边界计） |
+| 结束 | 无论全部成功还是中途出错，都向插件发 `batch_end`（`{}`）；`batch_end` 自身失败被忽略。批结束后（成功或出错），后续独立调用恢复附标签块。错误码是 `no_reply` / `browser_gone` 时照发 `batch_end`，但不等它的回复 |
+| 末尾 | 在所有项之后追加**一个**标签块文字块（只此一次）。协议版本不一致时再追加一个提醒文字块。取不到标签时写一行 `[Tab context] not available: <原因>`，不改变 `isError`；错误码是 `no_reply` / `browser_gone` 时不取 |
 | 全部成功 | `isError: false` |
 
 - `batch_begin` 本身失败：整个调用变成 `isError: true` 的错误结果；此时是否发 `batch_end` 不约束。
 - 文字块的脱敏、截断、提示器与 5.4~5.6 一致（截断对每个文字块各调用一次；图片块不处理）；提示器收到的方法名为 `browser_batch`，参数为整个调用的参数。
 - 「批内坐标以批前最后一张截图为准」由插件侧依 `batch_begin` / `batch_end` 实现，本模块只负责发这两个信号。
+
+### 8.4 不回话的插件
+
+`Conn.call(method, params, sessionId, ms?)`（`server/browsers.ts`）：
+
+| 情形 | 结果 |
+|---|---|
+| 没给 `ms` | 上限为 `callLimitMs(method, params) + SERVER_GRACE_MS`（`specs/limits.md`）；`Infinity` 时不限 |
+| 到时没有回复 | reject `no_reply: …`，说明动作可能已经生效、先读页面再重复。这条连接上的其他请求不受影响 |
+| 有上限的请求 | 请求里带 `expiresAt`（server 放弃等待的时刻，毫秒时间戳）。插件过了这个时刻才收到就拒绝执行 |
+| 等待中连接断开 | 所有在等的请求立即 reject `browser_gone: …`，说明动作可能已经生效（含 `may or may not have happened`） |
+| 连接已断开之后再调用 | 立即 reject `browser_gone: …`，说明什么都没发出去。往断开的连接写不会报错，不拦就会一直等 |
+| 握手 `hello` | 5 秒 |
+
+独立调用：动作已经做完，只是之后列不出标签 → 照常返回动作的结果，标签块换成 `[Tab context] not available: <原因>`。报成失败会让代理把同一个动作再做一遍。动作返回空串时也一样。只返回标签块的工具（`tabs_context_mcp`）仍报错。
 
 ## 9. 浏览器管理三工具
 
@@ -286,10 +302,10 @@
 |---|---|
 | 所有 `files[i].data` 解码后的字节总数 **> 10485760**（字符串 `data` 才计；按解码后字节数计；测试以 base64 `==` / `=` 填充的两个边界为准） | `isError: true`，文字以错误码 `input_invalid` 开头，并含 `10 MB` 字样（建议拆成多次上传，文案自定）；**不发任何** `conn.call` |
 | 总数 ≤ 10485760（正好 10485760 字节通过） | 继续 |
-| 某个文件 `data` 长度（字符数）≤ 600000 | 该文件原样放进发给插件的 `files` |
-| 某个文件 `data` 长度 > 600000（600001 即分段） | 生成一个随机的非空字符串 key（两个文件的 key 不同）；把 `data` 按每段**不超过** 600000 字符顺序切段，逐段 `await` 地发 `upload_stash`，参数 `{ key, data: 段 }`；全部发完后，发给 `file_upload` 的该文件项**不含 `data`、含 `stash: key`**，其余字段（`name`、`mimeType` 等）保留。按顺序拼接各段必须还原原 `data` |
+| 某个文件的 `data` 长度（字符数），加上它前面已内联文件的合计，≤ 600000 | 该文件原样放进发给插件的 `files` |
+| 加起来 > 600000（只有一个文件时，600001 即分段） | 生成一个随机的非空字符串 key（两个文件的 key 不同）；把 `data` 按每段**不超过** 600000 字符顺序切段，逐段 `await` 地发 `upload_stash`，参数 `{ key, data: 段 }`；全部发完后，发给 `file_upload` 的该文件项**不含 `data`、含 `stash: key`**，其余字段（`name`、`mimeType` 等）保留。按顺序拼接各段必须还原原 `data` |
 | 分段中某次 `upload_stash` 失败 | 结果为错误（`isError: true`，文字为该错误 message），不再发 `file_upload` |
-| 多个文件 | 保持原顺序；只有超长的文件被分段，其余仍内联 |
+| 多个文件 | 保持原顺序；只有放不下的文件走暂存，其余仍内联。同一条 `file_upload` 消息里内联的 `data` 合计不超过 600000：每个都不大、合起来超过 1 MB 时，同样会断开连接 |
 
 `file_upload` 的 `ref`、`tabId`、`paths` 等其他参数原样转发。
 

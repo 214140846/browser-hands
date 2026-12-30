@@ -64,7 +64,7 @@ const rejected = async (name: string, args: Record<string, unknown>) => {
   }
   expect(bad).toBe(true)
   expect(S.calls.length).toBe(0)
-  expect(S.refreshCount).toBe(0)
+  expect(S.readyCount + S.refreshCount).toBe(0)
 }
 
 // ---------- 导入副作用 ----------
@@ -330,6 +330,17 @@ describe('标签管理', () => {
     f.reset()
     expect(text(await call('tabs_context_mcp'))).not.toContain('tabs_create_mcp')
   })
+  test('tabs_close_group：有标签没关掉 → 写明哪些关了、哪些还开着、怎样才能关掉', async () => {
+    S.replies.set('tabs_close_group', { closedTabIds: [11], openTabIds: [12, 13] })
+    const t = text(await call('tabs_close_group'))
+    expect(t).not.toMatch(/^Closed your tab group/)
+    expect(t).toMatch(/Closed: 11\b/)
+    expect(t).toMatch(/Still open: 12, 13\b/)
+    expect(t).toContain('Leave site?')
+    expect(t).toContain('force: true')
+    expect(t).toContain('may be closed when your session ends')
+    expect(t).toContain('answer_dialog cannot')
+  })
   test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {
     S.replies.set('tabs_close_group', new Error('unknown_method: no handler registered for "tabs_close_group"'))
     const r = await call('tabs_close_group')
@@ -492,6 +503,12 @@ describe('find', () => {
     expect(text(r)).toContain('Failed to find element: HTTP 500')
     expect(S.findCalls).toHaveLength(0)
   })
+  test('整页内容太大、发不给小模型：走本地，不把「数据太大」报给代理', async () => {
+    S.replies.set('find_ai', new Error('message_too_large: This request is 2000000 bytes'))
+    const r = await call('find', { query: 'q', tabId: 1 })
+    expect(r.isError).toBe(false)
+    expect(text(r)).not.toContain('message_too_large')
+  })
   test('旧插件不认 find_ai：当作未启用，走本地', async () => {
     S.replies.set('find_ai', new Error('unknown_method: no handler registered for "find_ai"'))
     const r = await call('find', { query: 'x' })
@@ -516,15 +533,22 @@ describe('find', () => {
 
 // ---------- 通用流程 ----------
 describe('选浏览器', () => {
-  test('调用前先 refresh', async () => {
+  test('调用前先 ready', async () => {
     await call('tabs_create_mcp')
-    expect(S.refreshCount).toBe(1)
+    expect(S.readyCount).toBe(1)
   })
   test('一个都不在线：错误 = explainNoBrowser 的文字，无插件调用', async () => {
     S.pickResult = { error: '', none: true }
     const r = await call('read_page')
     expect(r.isError).toBe(true)
     expect(text(r)).toContain(S.noBrowserText)
+    expect(S.calls.length).toBe(0)
+  })
+  test('选过的断了、一个都不在线：先说断的是谁，再附排查说明', async () => {
+    S.pickResult = { error: 'GONE-TEXT', code: 'browser_gone', none: true }
+    const t = text(await call('read_page'))
+    expect(t).toContain('GONE-TEXT')
+    expect(t.indexOf(S.noBrowserText)).toBeGreaterThan(t.indexOf('GONE-TEXT'))
     expect(S.calls.length).toBe(0)
   })
   test('pick 给出 error：错误文字就是它，无插件调用；提示器照常被问（isError 为真）', async () => {
@@ -825,6 +849,40 @@ describe('browser_batch', () => {
     expect(failBlock).toContain('deal with the dialog first')
     expect(failBlock).not.toContain('continue from the failed one')
   })
+  test.each(['no_reply: x', 'browser_gone: x', 'call_timeout: x', 'browser_timeout: x', 'cdp_timeout: x', 'page_loading: x'])('超时类错误 %s：动作可能已生效，叫代理先读页面，不叫它从这一项重来', async (err) => {
+    S.replies.set('computer', new Error(err))
+    const r = await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 })] })
+    const failBlock = texts(r).find((x) => x.includes(err))!
+    expect(failBlock).toContain('read the page to see whether the failed action took effect')
+    expect(failBlock).not.toContain('continue from the failed one')
+  })
+  test('批处理途中连接断开：已完成的结果照样带回，不再等收尾', async () => {
+    S.replies.set('computer', new Error('browser_gone: connection to the browser was lost'))
+    S.replies.set('batch_end', () => new Promise(() => {})) // 断开的连接上什么都等不到
+    const r = await Promise.race([
+      call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 }), act('computer', { action: 'left_click', ref: 'r', tabId: 1 })] }),
+      Bun.sleep(1500).then(() => 'hang' as const),
+    ])
+    expect(r).not.toBe('hang')
+    expect(text(r as R)).toContain('out-navigate')
+    expect(text(r as R)).toContain('browser_gone')
+  })
+  test('动作做完了只是列不出标签：仍算成功，说明标签列表没拿到', async () => {
+    S.replies.set('tabs_context_mcp', new Error('no_reply: list'))
+    for (const r of [await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 })] }), await call('navigate', { url: 'a', tabId: 1 })]) {
+      expect(r.isError).toBeFalsy()
+      expect(text(r)).toContain('out-navigate')
+      expect(text(r)).toContain('[Tab context] not available')
+    }
+  })
+  test('动作做完、返回空串，只是列不出标签：也算成功', async () => {
+    S.replies.set('javascript_tool', { output: '', tabId: 1 })
+    S.replies.set('tabs_context_mcp', new Error('no_reply: list'))
+    const r = await call('javascript_tool', { action: 'javascript_exec', text: 'save(); ""', tabId: 1 })
+    expect(r.isError).toBeFalsy()
+    expect(text(r)).toContain('[Tab context] not available')
+    expect((await call('tabs_context_mcp')).isError).toBe(true) // 要的就是标签列表：列不出来才算失败
+  })
   test('最后一项出错：未执行数为 0', async () => {
     S.replies.set('navigate', new Error('page_loading: busy'))
     const r = await call('browser_batch', { actions: [act('navigate', { url: 'a', tabId: 1 })] })
@@ -897,6 +955,16 @@ describe('file_upload 分段与总量限制', () => {
     await call('file_upload', { ref: 'r', tabId: 1, files: [{ data, name: 'x.bin' }] })
     expect(stashes().length).toBe(0)
     expect(sent().params.files[0].data).toBe(data)
+  })
+  test('几个文件单看都不超、合起来超：放不下的走暂存，一条消息里内联的合计 ≤ 600000', async () => {
+    const parts = ['a', 'b', 'c'].map((ch) => ({ name: `${ch}.bin`, mimeType: 'application/octet-stream', data: ch.repeat(400000) }))
+    await call('file_upload', { tabId: 1, ref: 'ref_1', files: parts })
+    const files = S.calls.find((c) => c.method === 'file_upload')!.params.files
+    expect(files[0].data).toBe(parts[0].data)
+    for (const i of [1, 2]) {
+      expect(files[i].data).toBeUndefined()
+      expect(stashes().filter((s) => s.params.key === files[i].stash).map((s) => s.params.data).join('')).toBe(parts[i].data)
+    }
   })
   test('data 600001 字符：分两段，每段 ≤ 600000，拼起来等于原文，文件项换成 stash', async () => {
     const data = Array.from({ length: 600001 }, (_, i) => String.fromCharCode(65 + (i % 26))).join('')
@@ -1056,11 +1124,11 @@ describe('插件版本过旧提醒（tabs_context_mcp）', () => {
     S.pluginVersion = '0.1.2'
     const t = text(await call('tabs_context_mcp', {}))
     expect(t).toContain('0.1.2')
-    expect(t).toContain('0.2.7')
+    expect(t).toContain('0.2.8')
     expect(t).toContain('chrome://extensions')
   })
   test('版本相等、更高、缺失：无提醒；其他工具旧版也不提醒', async () => {
-    for (const v of ['0.2.7', '0.10.0', '1.0.0', undefined]) {
+    for (const v of ['0.2.8', '0.10.0', '1.0.0', undefined]) {
       S.pluginVersion = v
       expect(text(await call('tabs_context_mcp', {}))).not.toContain('chrome://extensions')
     }

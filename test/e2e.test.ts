@@ -42,7 +42,7 @@ const socks = () => (existsSync(socketDir) ? readdirSync(socketDir).filter((f) =
 beforeAll(async () => {
   site = Bun.serve({
     port: 0,
-    fetch: (r) => new Response(`<title>${new URL(r.url).pathname}</title><h1>hi</h1>`, { headers: { 'content-type': 'text/html' } }),
+    fetch: (r) => new Response(`<title>${new URL(r.url).pathname}</title><h1>hi</h1>${r.url.endsWith('/unsaved') ? '<script>addEventListener("beforeunload", (e) => e.preventDefault())</script>' : ''}`, { headers: { 'content-type': 'text/html' } }),
   })
   // 实测：Chromium 会读 user-data-dir/NativeMessagingHosts
   nmhDir = join(userDataDir, 'NativeMessagingHosts')
@@ -247,3 +247,24 @@ test('没有浏览器时报清楚原因', async () => {
   expect(r.content[0].text).toContain('Cannot reach the browser')
   await c.close()
 })
+
+test('页面有未保存内容、关不掉：如实说还开着，标签仍归本会话；丢弃内容后能关掉', async () => {
+  ctx.on('dialog', () => {}) // 不让测试框架代答离开确认框
+  const U = await newClient('U')
+  const { tabGroupId, initialTabId: main } = parse(await U.callTool({ name: 'tabs_context_mcp', arguments: { createIfEmpty: true } }))
+  const extra = Number(/tabId (\d+)/.exec(((await U.callTool({ name: 'tabs_create_mcp', arguments: {} })) as any).content[0].text)![1])
+  await U.callTool({ name: 'navigate', arguments: { tabId: main, url: `http://localhost:${site.port}/unsaved` } })
+  await U.callTool({ name: 'computer', arguments: { tabId: main, action: 'left_click', coordinate: [20, 20] } }) // 收到过真实输入，浏览器才会弹框
+  const said = async (name: string, args = {}) => ((await U.callTool({ name, arguments: args })) as any).content[0].text as string
+
+  const t = await said('tabs_close_group')
+  expect(t).toContain(`Closed: ${extra}.`)
+  expect(t).toContain(`Still open: ${main}.`)
+  expect((await tabsIn(tabGroupId)).map((x) => x.id)).toEqual([main])
+  expect(await said('tabs_close_mcp', { tabId: main })).toStartWith('tab_not_closed')
+
+  await said('navigate', { tabId: main, url: `http://localhost:${site.port}/one`, force: true })
+  expect(await said('tabs_close_group')).toStartWith('Closed your tab group (1 tab')
+  expect(await tabsIn(tabGroupId)).toEqual([])
+  await U.close()
+}, 60000)

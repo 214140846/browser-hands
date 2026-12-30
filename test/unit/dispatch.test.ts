@@ -40,8 +40,8 @@ afterEach(async () => {
 
 // ---------- 导出面与导入副作用 ----------
 describe('导出面', () => {
-  test('恰好 3 个导出，协议版本为 1', () => {
-    expect(Object.keys(mod).sort()).toEqual(['PROTOCOL_VERSION', 'handle', 'profileEmail'])
+  test('恰好 4 个导出，协议版本为 1', () => {
+    expect(Object.keys(mod).sort()).toEqual(['PROTOCOL_VERSION', 'dropConnection', 'handle', 'profileEmail'])
     expect(PROTOCOL_VERSION).toBe(1)
   })
   test('导入时只挂两个监听，不碰存储、不开窗口', () => {
@@ -554,6 +554,12 @@ describe('hello', () => {
     expect(f.state.store.get('profileId')).toBe(a)
     expect((await H('hello', {}, undefined)).profileId).toBe(a)
   })
+  test('profileId：几个会话同时首次握手，拿到的是同一个', async () => {
+    f.over['storage.get'] = async () => (await tick(), {}) // 读的时候都还没有
+    const ids = (await Promise.all([1, 2, 3].map(() => H('hello', {}, undefined)))).map((r) => r.profileId)
+    expect(new Set(ids).size).toBe(1)
+    expect(f.state.store.get('profileId')).toBe(ids[0])
+  })
   test('profileId：已存的值原样返回，不重写', async () => {
     f.state.store.set('profileId', 'fixed-id')
     expect((await H('hello', {}, undefined)).profileId).toBe('fixed-id')
@@ -628,6 +634,18 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
   test('关闭组外标签：准入失败，不关', async () => {
     expect((await caught(H('tabs_close_mcp', { tabId: 404 }))).code).toBe('tab_outside_group')
     expect(f.named('tabs.remove')).toHaveLength(0)
+  })
+  test('tabs_close_mcp：请求没返回、标签还在 → 报 tab_not_closed；标签其实没了 → 算关掉', async () => {
+    const { remove, get } = f.chrome.tabs
+    f.chrome.tabs.remove = async () => { throw Object.assign(new Error('no answer'), { code: 'browser_timeout' }) }
+    try {
+      f.chrome.tabs.get = async (id: number) => ({ id })
+      const e = await caught(H('tabs_close_mcp', { tabId: 101 }))
+      expect(e.code).toBe('tab_not_closed')
+      expect(e.message).toContain('101')
+      f.chrome.tabs.get = async () => { throw new Error('No tab with id') }
+      expect(await H('tabs_close_mcp', { tabId: 101 })).toEqual({ tabId: 101 })
+    } finally { Object.assign(f.chrome.tabs, { remove, get }) }
   })
 })
 
@@ -786,12 +804,12 @@ describe('form_input', () => {
   })
   test.each([[false], [0], ['']])('假值 %p 也是合法 value', async (v) => {
     await H('form_input', { ref: 'ref_1', value: v })
-    expect(first('callOnRef').args).toEqual([100, 'ref_1', 'formInput', [v]])
+    expect(first('callOnRef').args.slice(0, 4)).toEqual([100, 'ref_1', 'formInput', [v]])
   })
   test('成功：先复查，返回 { tabId, output }', async () => {
     const r = await H('form_input', { ref: 'f2:ref_7', value: 'x', tabId: 101 })
     expectChecks(1)
-    expect(first('callOnRef').args).toEqual([101, 'f2:ref_7', 'formInput', ['x']])
+    expect(first('callOnRef').args.slice(0, 4)).toEqual([101, 'f2:ref_7', 'formInput', ['x']])
     expect(r).toEqual({ tabId: 101, output: 'filled' })
   })
   test('页面报错：code 为页面给的码', async () => {
@@ -837,7 +855,8 @@ describe('navigate / jev_observe / gif_creator / batch', () => {
   test('gif_creator：交给录制模块，结果并上 tabId', async () => {
     const p = { action: 'export' }
     expect(await H('gif_creator', p)).toEqual({ tabId: 100, output: 'gif done' })
-    expect(first('gifCreator').args).toEqual([p, sess(), 100])
+    expect(first('gifCreator').args.slice(0, 3)).toEqual([p, sess(), 100])
+    expect(first('gifCreator').args[3]).toBeInstanceOf(AbortSignal)
   })
   test('batch_begin / batch_end：各开关一次批次，返回 {}', async () => {
     expect(await H('batch_begin', {})).toEqual({})
@@ -1048,7 +1067,7 @@ describe('computer：hover / type', () => {
     const r = await C({ action: 'hover', coordinate: [5.5, 6] })
     expectLabel(first('toViewport').args[2])
     expect(first('pointIndicator').args).toEqual([100, 11, 12, 250])
-    expect(first('input.hover').args).toEqual([100, 11, 12])
+    expect(first('input.hover').args.slice(0, 3)).toEqual([100, 11, 12])
     expect(f.named('beginClickInterception')).toHaveLength(0)
     expect(r.output).toMatch(/\b6\b/)
   })
@@ -1136,7 +1155,7 @@ describe('computer：key', () => {
 })
 
 describe('computer：scroll / scroll_to', () => {
-  const wheelArgs = () => first('input.wheel').args
+  const wheelArgs = () => first('input.wheel').args.slice(0, 5)
   test('缺省方向 down、格数 3，每格 100 像素；output 含方向与格数', async () => {
     const r = await C({ action: 'scroll', coordinate: [7, 8] })
     expect(first('toViewport').args.slice(0, 2)).toEqual([100, [7, 8]])
@@ -1371,5 +1390,149 @@ describe('webmcp_list / webmcp_call 与页面自动提示', () => {
     const r2 = await H('navigate', { url: 'https://example.test' })
     expect(r2.output).toBe('went')
     expect(r2.webmcpHint).toBeUndefined()
+  })
+})
+
+// ---------- 限时：每次调用都有结果，超时之后不补做 ----------
+describe('整次调用的时限', () => {
+  const soon = (ms = 60) => Date.now() + ms // server 给的截止时刻；用它把时限压短，不必真等 45 秒
+  const { dropConnection } = mod as any
+
+  test('某一步永不返回：到时报 call_timeout，说清做完了哪几步、卡在哪一步、没有发出输入', async () => {
+    f.over.beginClickInterception = () => new Promise(() => {})
+    const e = await caught(handle('computer', { action: 'left_click', ref: 'ref_1' }, SID, soon()))
+    expect(e.code).toBe('call_timeout')
+    expect(e.message).toMatch(/^computer left_click did not finish within \d+ ms and was stopped\./)
+    expect(e.message).toContain('Finished: prepare the tab group, check the tab, check the page, find the target, move the cursor.')
+    expect(e.message).toContain('Stuck at: prepare the page for the click.')
+    expect(e.message).toContain('No input was sent, and none will be sent later.')
+  })
+  test.each([
+    ['locateRef', { action: 'left_click', ref: 'ref_1' }, 'input.click'],
+    ['pointIndicator', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['beginClickInterception', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['pointIndicator', { action: 'left_click_drag', start_coordinate: [1, 2], coordinate: [3, 4] }, 'input.drag'],
+    ['pointIndicator', { action: 'scroll', coordinate: [1, 2] }, 'input.wheel'],
+    ['withBackground', { action: 'type', text: 'abc' }, 'input.type'],
+    ['withBackground', { action: 'key', text: 'Enter' }, 'input.key'],
+    ['startGuard', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['beginCall', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+    ['withViewport', { action: 'left_click', coordinate: [1, 2] }, 'input.click'],
+  ] as const)('%s 卡住导致超时，之后它又恢复：%o 不会补做', async (label, params, input) => {
+    const gate = deferred()
+    // withBackground / withViewport 要接着执行里面的动作，其余替身返回各自的正常值
+    const after: Record<string, any> = {
+      locateRef: () => [40, 50],
+      beginClickInterception: () => ({ armedOn: 100 }),
+      startGuard: () => ({ tabId: 100, check: async () => {} }),
+      beginCall: () => ({ name: 'n', groupId: 31, mainTabId: 100, windowId: 8 }),
+      withBackground: (_t: number, fn: any) => fn(),
+      withViewport: (_t: number, fn: any) => fn(),
+    }
+    f.over[label] = async (...a: any[]) => (await gate.promise, after[label]?.(...a))
+    let pressed = 0
+    if (input === 'input.click') f.over[input] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    else f.over[input] = async () => void pressed++
+    expect((await caught(handle('computer', params, SID, soon()))).code).toBe('call_timeout')
+    gate.resolve(undefined)
+    await Bun.sleep(20)
+    expect(pressed).toBe(0)
+  })
+  test('输入已经发出之后才卡住：提醒先读页面再决定要不要重复', async () => {
+    f.over.finishClickInterception = () => new Promise(() => {})
+    const e = await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, soon()))
+    expect(e.message).toContain('Stuck at: look for new tabs.')
+    expect(e.message).toContain('The input was already sent. Read the page before you repeat it.')
+  })
+  test('一次卡住之后，同一会话的下一次调用照常', async () => {
+    f.over['input.click'] = () => new Promise(() => {})
+    await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, soon()))
+    delete f.over['input.click']
+    expect((await H('computer', { action: 'left_click', coordinate: [1, 2] })).output).toContain('click @ 1,2')
+  })
+  test('超过 server 的截止时刻才收到（扩展睡过去了）：直接拒绝，一个动作都不做', async () => {
+    const e = await caught(handle('computer', { action: 'left_click', coordinate: [1, 2] }, SID, Date.now() - 1))
+    expect(e.code).toBe('call_expired')
+    expect(e.message).toContain('Nothing was run')
+    expect(f.log).toEqual([])
+  })
+  test('收尾用的方法不受截止时刻影响', async () => {
+    for (const m of ['session_closed', 'batch_end', 'jev_task_release']) await handle(m, {}, SID, Date.now() - 1)
+    expect(f.named('closeSession')).toHaveLength(1)
+    expect(f.named('endBatch')).toHaveLength(1)
+  })
+  test('里层先超时：错误码不变，补上走到了哪一步', async () => {
+    f.over.locateRef = async () => { throw Object.assign(new Error('no answer.'), { code: 'browser_timeout' }) }
+    const e = await caught(H('computer', { action: 'left_click', ref: 'ref_1' }))
+    expect(e.code).toBe('browser_timeout')
+    expect(e.message).toContain('Stuck at: find the target. No input was sent')
+  })
+  test('WebMCP 提示不回话：navigate 的结果照样返回', async () => {
+    f.over.peekTools = () => new Promise(() => {})
+    const t = Date.now()
+    expect((await H('navigate', { url: 'https://example.test' })).output).toBe('went')
+    expect(Date.now() - t).toBeLessThan(4000)
+  }, 6000)
+  test('连接断开：进行中的动作全部中止，任务守卫放掉，之后同一会话还能用', async () => {
+    const gate = deferred()
+    f.over.locateRef = async () => (await gate.promise, [1, 2])
+    let pressed = 0
+    f.over['input.click'] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    const click = H('computer', { action: 'left_click', ref: 'ref_1' })
+    const guard = H('jev_task_guard', { taskId: 'T' })
+    await tick()
+    dropConnection()
+    gate.resolve(undefined)
+    await caught(click)
+    expect(pressed).toBe(0)
+    expect(await guard).toEqual({ released: true })
+    delete f.over.locateRef
+    expect((await H('computer', { action: 'left_click', coordinate: [1, 2] })).output).toContain('click @ 1,2')
+  })
+  test.each([['连接断开', 'beginCall'], ['连接断开', 'admit'], ['会话结束', 'beginCall'], ['会话结束', 'admit']] as const)('%s时点击还在准备阶段（%s）：之后不会再点下去', async (how, stage) => {
+    const gate = deferred()
+    f.over[stage] = async () => (await gate.promise, { name: 'n', groupId: 31, mainTabId: 100, windowId: 8 })
+    let pressed = 0
+    f.over['input.click'] = async (...a: any[]) => (await a[6]?.(), pressed++)
+    const click = H('computer', { action: 'left_click', coordinate: [1, 2], tabId: 100 }).catch(() => {})
+    await tick()
+    how === '连接断开' ? dropConnection() : await H('session_closed')
+    gate.resolve(undefined)
+    await click
+    expect(pressed).toBe(0)
+  })
+  test('刷新快捷键：查网站时超时，之后不会再刷新', async () => {
+    const gate = deferred()
+    f.over['guard.check'] = async () => void (await gate.promise)
+    expect((await caught(handle('computer', { action: 'key', text: 'cmd+r', tabId: 100 }, SID, soon()))).code).toBe('call_timeout')
+    gate.resolve(undefined)
+    await Bun.sleep(20)
+    expect(f.named('tabs.reload')).toHaveLength(0)
+  })
+  test.each([
+    ['javascript_tool', { action: 'javascript_exec', text: '1' }, 'javascriptTool'],
+    ['webmcp_call', { name: 'x' }, 'webmcpCall'],
+    ['tabs_close_group', {}, 'closeGroup'],
+  ] as const)('%s 停不下来：超时时说它可能还会做完，不说已经停了', async (method, params, label) => {
+    f.over[label] = () => new Promise(() => {})
+    const e = await caught(handle(method, params, SID, soon()))
+    expect(e.code).toBe('call_timeout')
+    expect(e.message).toContain('may still finish')
+    expect(e.message).not.toContain('was stopped')
+  })
+  test('连接断开：没结束的批次一并结束，否则之后的截图坐标一直不生效', () => {
+    dropConnection()
+    expect(f.named('endAllBatches')).toHaveLength(1)
+  })
+  test('新开的标签进不了组：关掉它，不留在用户的标签栏里', async () => {
+    f.over.listTabs = async () => [{ id: 100 }]
+    f.over['tabs.create'] = async () => ({ id: 777, windowId: 8 })
+    f.over.joinGroup = async () => { throw Object.assign(new Error('no answer'), { code: 'browser_timeout' }) }
+    expect((await caught(H('tabs_create_mcp'))).code).toBe('browser_timeout')
+    expect(f.named('tabs.remove').map((e) => e.args[0])).toEqual([777])
+  })
+  test('scanAll 只拿到主框架：说明哪些没列出来', async () => {
+    f.state.frames = [{ frameId: 0, partial: true, result: { pageContent: 'root', viewport: {} } }]
+    expect((await H('read_page', {})).pageContent).toContain('iframes not listed')
   })
 })

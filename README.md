@@ -339,7 +339,7 @@ Text-first reads and script batching keep each step small.
 
 **Chrome shows a bar that says the extension started debugging this browser.** This is normal. Chrome shows it while an extension uses the DevTools Protocol, which Browser Hands uses for clicks, typing and screenshots.
 
-**Two Chrome profiles are open and the agent uses the wrong one.** Ask it to call `list_connected_browsers` and then `select_browser` with the profile you want.
+**Two Chrome profiles are open and the agent uses the wrong one.** Ask it to call `list_connected_browsers` and then `select_browser` with the profile you want. After that the agent stays with this profile. If the profile disconnects, calls fail until it is back or the agent selects another one. They never move to a different profile.
 
 ## FAQ
 

@@ -2,6 +2,7 @@
 import { send, onDebuggerEvent, onDebuggerAttached, holdDebugger, releaseDebugger, isAttached } from './debugger.js'
 import { sessionClosedHooks, resolveTabId } from './sessions.js'
 import { redactUrl } from './redact.js'
+import { api } from './limits.js'
 
 const TEXT_CAP = 16384
 const CONSOLE_CAP = 10000
@@ -209,7 +210,7 @@ async function withTab(tool, prefix, p, s, g, render) {
   try {
     const tabId = resolveTabId(p || {}, s)
     if (g) await g.check(tool)
-    const info = await chrome.tabs.get(tabId)
+    const info = await api.tabs.get(tabId)
     if (!info?.url) throw new Error(`Tab ${tabId} has no URL to read from`)
     const b = await ensureLive(tabId, info.url)
     return { tabId, output: render(b) }

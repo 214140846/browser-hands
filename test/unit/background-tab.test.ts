@@ -16,7 +16,7 @@ let browser = 'chrome'
 mock.module('../../extension/browser.js', () => ({ browserKind: async () => browser }))
 const mod = (await import('../../extension/background-tab.js')) as any
 const chromeCallsAtImport = f.state.chromeCalls
-const { withFocusEmulation, withBackground, wakeHidden, beginClickInterception, abortClickInterception, finishClickInterception, newTabNote } = mod
+const { withFocusEmulation, withAwake, withBackground, wakeHidden, beginClickInterception, abortClickInterception, finishClickInterception, newTabNote } = mod
 
 const FOCUS = 'Emulation.setFocusEmulationEnabled'
 const SHOT = 'Page.captureScreenshot'
@@ -34,9 +34,9 @@ const minimizedTab = (o: Parameters<typeof f.addTab>[0] = {}) => f.addTab({ winS
 beforeEach(() => f.reset())
 
 describe('导出面与导入副作用', () => {
-  test('恰好 7 个导出', () => {
+  test('恰好 8 个导出', () => {
     expect(Object.keys(mod).sort()).toEqual(
-      ['abortClickInterception', 'beginClickInterception', 'finishClickInterception', 'newTabNote', 'wakeHidden', 'withBackground', 'withFocusEmulation'],
+      ['abortClickInterception', 'beginClickInterception', 'finishClickInterception', 'newTabNote', 'wakeHidden', 'withAwake', 'withBackground', 'withFocusEmulation'],
     )
   })
   test('导入时不调任何 chrome API', () => expect(chromeCallsAtImport).toBe(0))
@@ -59,6 +59,18 @@ describe('前台判定', () => {
     if ((o as any).windowId) S.windows.delete((o as any).windowId)
     expect(await withFocusEmulation(t.id, async () => 'ok')).toBe('ok')
     expect(focusCmds(t.id)).toEqual(emulated ? [true, false] : [])
+  })
+  test('浏览器没回话 → 按后台处理，照样模拟：漏掉的话，冻结的页面不会醒', async () => {
+    const t = fg()
+    const get = f.chrome.tabs.get
+    let asked = 0
+    f.chrome.tabs.get = (id: number) => (asked++ ? get(id) : new Promise(() => {})) // 只有判断前后台那一次不回
+    try {
+      expect(await withFocusEmulation(t.id, async () => 'ok')).toBe('ok')
+    } finally {
+      f.chrome.tabs.get = get
+    }
+    expect(focusCmds(t.id)).toEqual([true, false])
   })
   test('读不到标签 → 直接执行 fn，不发命令', async () => {
     let ran = false
@@ -730,5 +742,29 @@ describe('页内守卫', () => {
     await page.clock.fastForward(2_500)
     await page.click('#b')
     expect(await raw(page)).toEqual([`${ORIGIN}/early`])
+  })
+})
+
+describe('withAwake：让页面醒着', () => {
+  test('没被冻结：直接执行，不碰调试器', async () => {
+    expect(await withAwake(bg().id, async () => 'ok')).toBe('ok')
+    expect(S.withDebuggerCalls).toEqual([])
+  })
+  test('被浏览器冻结：焦点模拟开着时执行（页面随之解冻），做完关掉', async () => {
+    const t = bg({ frozen: true } as any)
+    let during: any
+    expect(await withAwake(t.id, async () => ((during = focusCmds(t.id)), 'ok'))).toBe('ok')
+    expect(during).toEqual([true])
+    await sleep(700)
+    expect(focusCmds(t.id)).toEqual([true, false])
+  })
+  test('被浏览器卸载：立即报 tab_discarded，什么都不做', async () => {
+    let ran = false
+    const e = await caught(withAwake(bg({ discarded: true } as any).id, async () => (ran = true)))
+    expect(e.code).toBe('tab_discarded')
+    expect(ran).toBe(false)
+  })
+  test('读不到标签：照常执行，由后面的步骤报错', async () => {
+    expect(await withAwake(31337, async () => 'ok')).toBe('ok')
   })
 })

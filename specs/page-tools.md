@@ -7,11 +7,11 @@
 | 导出 | 参数 | 返回 |
 |---|---|---|
 | `filterValue` | `v: unknown` | 脱敏后的值（JSON 可表示的值） |
-| `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: string }>` |
+| `javascriptTool` | `p: { action?: unknown, text?: unknown, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: string }>` |
 | `resizeWindow` | `p: { width?: unknown, height?: unknown, reset?: unknown, tabId?: unknown }, signal?: AbortSignal` | `Promise<{ tabId: number, output: string }>` |
 | `uploadStash` | `p: { key?: unknown, data?: unknown }` | `Promise<{}>`（空对象） |
-| `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
-| `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard` | `Promise<{ tabId: number, output: unknown }>` |
+| `fileUpload` | `p: { files?: FileIn[], paths?: unknown[], ref?: string, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: unknown }>` |
+| `uploadImage` | `p: { imageId?: string, ref?: string, coordinate?: [number, number], filename?: string, tabId?: number }`，`s?: Session`，`g?: Guard`，`signal?: AbortSignal` | `Promise<{ tabId: number, output: unknown }>` |
 
 - 只有这 6 个导出。除 `filterValue` 外全部异步（返回 Promise，失败为 reject）。工具类返回对象恰好 `tabId`、`output` 两个键。
 - `Session = { name?: string, mainTabId?: number, ... }`（会话对象，本模块只读 `name`，并把它原样交给 `resolveTabId`）。
@@ -29,15 +29,17 @@
 |---|---|---|---|
 | `./debugger.js` | `withDebugger` | `<T>(tabId: number, fn: () => Promise<T>) => Promise<T>` | 调试器的占用与释放由它负责，返回 `fn` 的结果；挂不上等失败时 reject（错误可能带 `code`） |
 | `./debugger.js` | `send` | `(tabId: number, method: string, params?: object, ms?: number) => Promise<any>` | 发 CDP `Runtime.evaluate`，resolve 为 CDP 响应（含 `result` / `exceptionDetails`）；`ms` 为本次命令的等待上限（毫秒），超时或失败 reject |
-| `./frames.js` | `callOnRef` | `(tabId: number, ref: string, op: string, args: unknown[]) => Promise<PageResult>` | 在 `ref` 所属 frame 里调用页内函数 `op`，页内函数的第一个参数是该 frame 内的本地编号、其后接 `args` |
-| `./frames.js` | `inPage` | `(tabId: number, op: string, args: unknown[], frameId?: number) => Promise<PageResult>` | 在指定 frame（缺省主 frame，即 0）里调用页内函数 `op` |
+| `./frames.js` | `callOnRef` | `(tabId: number, ref: string, op: string, args: unknown[], ms?: number) => Promise<PageResult>` | 在 `ref` 所属 frame 里调用页内函数 `op`，页内函数的第一个参数是该 frame 内的本地编号、其后接 `args` |
+| `./frames.js` | `inPage` | `(tabId: number, op: string, args: unknown[], frameId?: number, ms?: number) => Promise<PageResult>` | 在指定 frame（缺省主 frame，即 0）里调用页内函数 `op` |
 | `./frames.js` | `locateRef` | `(tabId: number, ref: string) => Promise<[number, number]>` | 元素中心点（主页面视口 CSS 像素）；找不到或没有可见区域时 reject |
 | `./screenshot.js` | `getImage` | `(session: string, id: string) => { base64: string, format: string } \| undefined` | 按会话名 + 图片 id 取缓存的截图；`format` 实际为 `'png'` 或 `'jpeg'` |
 | `./screenshot.js` | `toViewport` | `(tabId: number, point: [number, number], action: string) => [number, number]` | 截图坐标换成视口坐标；越界时同步抛错（`code: 'coordinate_out_of_bounds'`），本模块原样透传 |
 | `./viewport.js` | `emulateViewport` / `clearViewport` | 见 `specs/viewport.md` | 开启并返回实测值 / 关闭 |
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定操作哪个标签（调用方给了 `tabId` 就用它，否则用会话主标签） |
 
-用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传。
+用到的 Chrome API：`chrome.tabs.get(tabId)`（读 `url`、`windowId`）、`chrome.windows.update(windowId, { width, height })`、`chrome.windows.get(windowId)`（读 `width`、`height`）。它们 reject 时原样透传；都经 `limits.js` 的 `api` 调用，10 秒没回应报 `browser_timeout`。
+
+`signal`：执行脚本、往页面放文件之前检查，已中止（整次调用已超时、用户点了 Stop）就抛 `stopped`，不再执行。
 
 ### 与页面脚本的约定（page-scan 提供的页内函数）
 
@@ -192,7 +194,7 @@
 | `tabId` 缺省或为假值（即使有会话主标签、即使 `reset: true`） | `invalid_params` |
 | `reset: true` | `clearViewport(tabId)`，`output` 说明之前是否开着 |
 | 宽度 ≤ 768 | `emulateViewport(tabId, 宽, 高, signal)`；失败原样透传。`output` 含 `Mobile emulation is ACTIVE`、实测的 `innerWidth` / `innerHeight` / `matchMedia`、不需要 CDP、怎么关闭；页面没有 viewport 标签（且不是 `about:blank`）时多一行提示 |
-| 宽度 > 768 | 先 `clearViewport(tabId)`，再 `chrome.windows.update(该标签的 windowId, { width, height })`，然后 `chrome.windows.get` 读实际尺寸 |
+| 宽度 > 768 | 先 `clearViewport(tabId)`，读标签后已中止则停下（`stopped`），再 `chrome.windows.update(该标签的 windowId, { width, height })`，然后 `chrome.windows.get` 读实际尺寸 |
 | 窗口实际宽度与要求差 1 像素以上 | `resize_not_applied`，message 含实际尺寸 |
 | 窗口宽度符合 | `output` 含实际尺寸 `{宽}x{高}`；标签不在前台时说明页面可能仍是旧宽度、截图也不会让它更新、要先读 `innerWidth`（2026-12 真机实测：窗口改到 1600，截图后页面仍是 1470） |
 | 宽度 > 768，标签没有 `windowId` | 失败，code 不约束 |

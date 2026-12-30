@@ -25,7 +25,8 @@ export function makeFakes() {
     // registry
     pickResult: undefined as any,
     pluginProtocol: FAKE_PROTOCOL as number,
-    pluginVersion: '0.2.7' as string | undefined,
+    pluginVersion: '0.2.8' as string | undefined,
+    readyCount: 0,
     refreshCount: 0,
     refreshInfoCount: 0,
     onlineList: [{ info: { profileId: 'p1' } }] as any[],
@@ -92,6 +93,7 @@ export function makeFakes() {
       explainNoBrowser: async () => state.noBrowserText,
     },
     registry: {
+      ready: async () => void state.readyCount++,
       refresh: async () => void state.refreshCount++,
       refreshInfo: async () => void state.refreshInfoCount++,
       pick: () => state.pickResult ?? { browser: browser() },
@@ -155,6 +157,7 @@ export function makeFakes() {
     state.pickResult = undefined
     state.pluginProtocol = FAKE_PROTOCOL
     state.pluginVersion = '0.2.4'
+    state.readyCount = 0
     state.refreshCount = 0
     state.refreshInfoCount = 0
     state.onlineList = [{ info: { profileId: 'p1' } }]

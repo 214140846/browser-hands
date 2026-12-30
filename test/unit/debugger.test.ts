@@ -168,6 +168,43 @@ describe('attach', () => {
     await attach(b)
     expect(isAttached(b)).toBe(true)
   })
+  test('超时之后才挂上：清掉失败记忆；没人在用就断开，不留横幅', async () => {
+    const t = tab()
+    const real = fake.api.debugger.attach
+    const late: (() => void)[] = []
+    fake.api.debugger.attach = (_t: any, _v: string, cb: () => void) => void late.push(cb)
+    const p = track(attach(t))
+    await clock.advance(ATTACH_LIMIT)
+    fake.api.debugger.attach = real
+    expect(p.error?.code).toBe('debugger_attach_failed')
+    const before = fake.detachCalls.length
+    late[0]()
+    await clock.flush()
+    expect(fake.detachCalls.slice(before)).toEqual([t])
+    await attach(t) // 不用等 30 秒
+    expect(isAttached(t)).toBe(true)
+  })
+  test('超时之后才挂上，而下一次挂载正在进行：不能把它断掉', async () => {
+    const t = tab()
+    const real = fake.api.debugger.attach
+    const cbs: (() => void)[] = []
+    fake.api.debugger.attach = (_t: any, _v: string, cb: () => void) => void cbs.push(cb)
+    const first = track(attach(t))
+    await clock.advance(ATTACH_LIMIT)
+    expect(first.done).toBe(true)
+    hook().forgetFailure(t)
+    const second = attach(t)
+    await clock.flush()
+    const before = fake.detachCalls.length
+    cbs[0]()
+    fake.api.runtime.lastError = { message: ALREADY(t) }
+    cbs[1]()
+    fake.api.runtime.lastError = undefined
+    fake.api.debugger.attach = real
+    await second
+    expect(fake.detachCalls.length).toBe(before)
+    expect(isAttached(t)).toBe(true)
+  })
   test('挂载超时：8 秒没回应报 debugger_attach_failed，并计入失败记忆', async () => {
     const t = tab()
     fake.planAttach(t, 'hang')

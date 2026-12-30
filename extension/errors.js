@@ -1,7 +1,7 @@
 // 错误归一模块：把各种来源的异常统一成「错误码 + 说明 + 建议」三件套。
 
 // 页面脚本注入的等待上限（毫秒）
-export const INJECT_TIMEOUT_MS = 45000
+export const INJECT_TIMEOUT_MS = 30000
 
 // 兜底码：只表示出错，不表示原因，需要再看报错正文
 const GENERIC_CODES = new Set(['internal', 'computer_action_failed', 'tool_execution_exception'])
@@ -32,11 +32,12 @@ const HINTS = {
   navigated_away: 'The tab navigated to another site during the call, so the action was not run. Check where the tab is now (read_page / tabs_context_mcp) before continuing.',
   ref_stale: 'The element this ref pointed to is gone. Get a fresh ref with read_page or find.',
   tab_outside_group: 'This tab is not in the session tab group. List usable tabs with tabs_context_mcp, or open one with tabs_create_mcp.',
+  tab_not_closed: 'answer_dialog cannot answer this. To discard the changes, close it again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, ask the user to save them now: the tab may be closed when your session ends.',
   tab_not_found: 'Tab not found, probably closed. Use tabs_context_mcp to see current tab ids.',
   debugger_detached: 'The debugger connection dropped (e.g. the user opened DevTools). Retry once.',
   debugger_attach_failed: 'Cannot attach the debugger. Close DevTools on this tab, or check for another debugging tool using it.',
   page_navigated_or_closed: 'The page navigated or closed mid-action. Run read_page to get the current page first.',
-  page_loading: 'The page is still loading or navigating. Wait a moment and retry.',
+  page_loading: 'The page is still loading, navigating or busy. Read the page before you repeat a click or typing: it may have taken effect.',
   dialog_opened: 'Read the text, then call answer_dialog in a separate call with this dialogId. accept: true presses OK for the user and may be irreversible, such as deleting data. If the user did not clearly ask for that result, use accept: false or ask the user first.',
   dialog_blocking: 'Read the text, then call answer_dialog in a separate call with this dialogId, and run this action again afterwards if it is still needed. accept: true presses OK for the user and may be irreversible, such as deleting data. If the user did not clearly ask for that result, use accept: false or ask the user first.',
   dialog_changed: 'Read the text of the dialog that is open now and decide again. Do not reuse the earlier decision.',
@@ -44,7 +45,11 @@ const HINTS = {
   dialog_not_open: 'The user or the browser may have closed it. Read the page to see the current state before acting again.',
   chrome_protected_page: 'Built-in browser pages cannot be controlled. Navigate to an http(s) page first.',
   blocked_by_other_extension: 'This page is protected by another extension and cannot be controlled.',
-  cdp_timeout: 'The page may be unresponsive. Retry, or reload it with navigate.',
+  cdp_timeout: 'The page may be unresponsive. Read it before you repeat anything: the action may have taken effect. If it stays unresponsive, reload it with navigate.',
+  browser_timeout: 'The browser itself did not answer. Read the page before you repeat anything, then retry. If it keeps happening, ask the user to restart the browser.',
+  call_timeout: 'Read the page to see what already took effect, then do only what is still needed.',
+  call_expired: 'The extension was busy or asleep. Nothing happened, so it is safe to send the call again.',
+  tab_discarded: 'The browser unloaded this background tab to save memory. Reload it with navigate, then read the page again: old refs and coordinates no longer work.',
   input_invalid: 'Invalid input value. Fix it using the format or options given in the error.',
   element_unsupported: 'The target is not a fillable form control. Use read_page to find the input, select or textarea.',
   element_not_visible: 'The element is hidden or collapsed. Open the menu or section that contains it, or act on its visible label instead; a hidden checkbox, select or text field can still be set with form_input.',
