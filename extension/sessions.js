@@ -323,7 +323,8 @@ const sessionTabs = async (s) =>
 
 // 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
 // 窗口关了在 Windows / Linux 上可能让整个浏览器退出。会话自己开的窗口（ownWindowId）里没有别的标签时整个关掉，
-// 除非它是最后一个窗口。要直接关窗口：Dia 关掉窗口里最后一个标签后会自己补一个新标签页，窗口关不掉
+// 除非它是最后一个窗口。要直接关窗口：Dia 关掉窗口里最后一个标签后会自己补一个新标签页，窗口关不掉。
+// 页面弹「离开此页？」时标签关不掉，所以关完逐个去查：closed 是真没了的，left 是还在或查不到的
 async function closeTabs(tabs, ownWindowId) {
   const byWindow = new Map()
   for (const t of tabs) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
@@ -339,22 +340,29 @@ async function closeTabs(tabs, ownWindowId) {
     if (own) await api.windows.remove(windowId).catch(() => {})
     else await api.tabs.create({ windowId, active: true }).catch(() => {})
   }
-  await Promise.all(tabs.map((t) => api.tabs.remove(t.id).catch(() => {})))
-  return tabs.map((t) => t.id)
+  const gone = await Promise.all(tabs.map(async (t) => {
+    await api.tabs.remove(t.id).catch(() => {})
+    return getTab(t.id).then((x) => !x, () => false)
+  }))
+  const pick = (want) => tabs.filter((_t, i) => gone[i] === want).map((t) => t.id)
+  return { closed: pick(true), left: pick(false) }
 }
 
-// 关掉会话的整个标签组（tabs_close_group）：会话还在，之后要用标签的调用会新开一个组
+// 关掉会话的整个标签组（tabs_close_group）：会话还在，之后要用标签的调用会新开一个组。
+// 没关掉的标签（openTabIds）仍归本会话，登记也留着：能接着操作，也能再关一次
 export async function closeGroup(sessionId) {
   await load()
   const s = sessions.get(sessionId)
   if (!s) return { closedTabIds: [] }
   return serial(s, async () => {
     const tabs = await sessionTabs(s)
-    const ids = await serial(closing, () => closeTabs(tabs, s.ownWindowId))
-    await forget(s)
-    markEmpty(s)
+    const { closed, left } = await serial(closing, () => closeTabs(tabs, s.ownWindowId))
+    if (!left.length) {
+      await forget(s)
+      markEmpty(s)
+    }
     await save()
-    return { closedTabIds: ids }
+    return { closedTabIds: closed, ...(left.length && { openTabIds: left }) }
   })
 }
 
@@ -380,8 +388,8 @@ export async function closeSession(sessionId) {
     // 排到自己时再列一次：前面排着的可能正在开标签，刚才还没有它
     const { found, tabs } = await list()
     sessions.delete(sessionId)
-    await serial(closing, () => closeTabs(tabs, s.ownWindowId))
-    if (found) await forget(s)
+    const { left } = await serial(closing, () => closeTabs(tabs, s.ownWindowId))
+    if (found && !left.length) await forget(s) // 有没关掉的就留着登记，下次启动时的孤儿清理还能认出这个组
     await save()
   })
   return {}
@@ -401,8 +409,8 @@ export async function sweepOrphans() {
       if ([...sessions.values()].some((s) => s.groupId === g.id)) continue
       const m = STATUS_RE.exec(g.title ?? '')
       if (!m || owned[ownKey(m[1], g.color)] === undefined) continue
-      await closeTabs(await api.tabs.query({ groupId: g.id }).catch(() => []))
-      closed++
+      const { closed: gone, left } = await closeTabs(await api.tabs.query({ groupId: g.id }).catch(() => []))
+      if (gone.length && !left.length) closed++
     }
     return closed
   })

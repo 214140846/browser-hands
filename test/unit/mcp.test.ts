@@ -330,6 +330,16 @@ describe('标签管理', () => {
     f.reset()
     expect(text(await call('tabs_context_mcp'))).not.toContain('tabs_create_mcp')
   })
+  test('tabs_close_group：有标签没关掉 → 写明哪些关了、哪些还开着、怎样才能关掉', async () => {
+    S.replies.set('tabs_close_group', { closedTabIds: [11], openTabIds: [12, 13] })
+    const t = text(await call('tabs_close_group'))
+    expect(t).not.toMatch(/^Closed your tab group/)
+    expect(t).toMatch(/Closed: 11\b/)
+    expect(t).toMatch(/Still open: 12, 13\b/)
+    expect(t).toContain('Leave site?')
+    expect(t).toContain('force: true')
+    expect(t).toContain('may be closed when your session ends')
+  })
   test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {
     S.replies.set('tabs_close_group', new Error('unknown_method: no handler registered for "tabs_close_group"'))
     const r = await call('tabs_close_group')

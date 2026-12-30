@@ -635,6 +635,18 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
     expect((await caught(H('tabs_close_mcp', { tabId: 404 }))).code).toBe('tab_outside_group')
     expect(f.named('tabs.remove')).toHaveLength(0)
   })
+  test('tabs_close_mcp：请求没返回、标签还在 → 报 tab_not_closed；标签其实没了 → 算关掉', async () => {
+    const { remove, get } = f.chrome.tabs
+    f.chrome.tabs.remove = async () => { throw Object.assign(new Error('no answer'), { code: 'browser_timeout' }) }
+    try {
+      f.chrome.tabs.get = async (id: number) => ({ id })
+      const e = await caught(H('tabs_close_mcp', { tabId: 101 }))
+      expect(e.code).toBe('tab_not_closed')
+      expect(e.message).toContain('101')
+      f.chrome.tabs.get = async () => { throw new Error('No tab with id') }
+      expect(await H('tabs_close_mcp', { tabId: 101 })).toEqual({ tabId: 101 })
+    } finally { Object.assign(f.chrome.tabs, { remove, get }) }
+  })
 })
 
 // ---------- read_page ----------

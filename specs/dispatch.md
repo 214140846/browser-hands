@@ -381,7 +381,7 @@
 |---|---|
 | `tabs_context_mcp` | 先处理任务名：`params.session_name` 是字符串 → `setTask(s, session_name)`；否则 `params.default_name` 是字符串 → `setTask(s, default_name, false)`；都不是则不调用。再 `listTabs(s)` 得到标签数组，返回 `{ availableTabs, tabGroupId: s.groupId, initialTabId: s.mainTabId }`。`availableTabs` 与原数组同序，每项 `{ tabId: 标签 id, title: redactTitle(标题, 地址), url: redactUrl(地址) }`；其中「地址」见下表；标题缺省按 `''`；`redactTitle` 的第二个参数是未脱敏的地址。 |
 | `tabs_create_mcp` | `listTabs(s)` 为空（会话标签已全关）→ `reopen(s)`，返回 `{ tabId: reopen 的结果, title: '', url: 'about:blank' }`，不再另开标签。否则在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入。`joinGroup` 失败时关掉刚开的标签，再抛出原错误 |
-| `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
+| `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。浏览器没回话（`browser_timeout`）时查一次标签：还在 → reject `tab_not_closed`；已经没了 → 照常返回。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
 | `navigate` | `navigate(tabId, params, signal)`（`params` 内容原样交给它）；成功后 `recordAction(s, tabId, 'navigate', params, 结果)` 并等它完成；返回 `{ tabId, ...结果 }`，若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具则另附非空字符串 `webmcpHint`（探测异常静默忽略）。失败：错误透传，不记帧 |
 | `jev_observe` | `observe(tabId, { max: params.max }, signal)`——对象里只有 `max` 这一个键，`params.max` 没给就是 `undefined`（不代为填缺省）；结果**原样**返回，不加 `tabId` |
 | `gif_creator` | `gifCreator(params, s, tabId, signal)`；返回 `{ tabId, ...结果 }` |

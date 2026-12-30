@@ -121,6 +121,12 @@ const tabsCloseGroup: Handler = async (c) => {
     throw e
   })
   const ids: number[] = Array.isArray(r?.closedTabIds) ? r.closedTabIds : []
+  const open: number[] = Array.isArray(r?.openTabIds) ? r.openTabIds : []
+  if (open.length)
+    return {
+      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. The tabs still belong to you. To discard the changes, call tabs_close_group again. If a tab still stays open, open any page in it with navigate and force: true, then call tabs_close_group once more. If the changes may matter to the user, ask the user to save them now: these tabs may be closed when your session ends.`,
+      tabs: false,
+    }
   return {
     text: `Closed your tab group (${ids.length} tab${ids.length === 1 ? '' : 's'}${ids.length ? `: ${ids.join(', ')}` : ''}). The next tool call that needs a tab opens a new group.`,
     tabs: false,

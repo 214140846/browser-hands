@@ -6,15 +6,17 @@ const never = () => new Promise<never>(() => {})
 const tabs = new Map<number, Tab>()
 const groups = new Map<number, any>()
 const store: any = {}
+const local: any = {}
 let nextId = 10
 let wins: any[] = []
 let created: (t: any) => Promise<void>
 const stalled = { group: (_id: number) => false, query: (_w?: number) => false, update: false, tabs: false, win: false }
+const held = new Set<number>() // 页面弹着「离开此页？」的标签：关它不返回，标签也还在
 const pick = (o: any, k: any) => Object.fromEntries([k].flat().filter((x: string) => x in o).map((x: string) => [x, o[x]]))
 const area = (o: any) => ({ get: async (k: any) => pick(o, k), set: async (v: any) => void Object.assign(o, structuredClone(v)) })
 const quiet = { addListener() {} }
 const chrome: any = {
-  storage: { session: area(store), local: area({}) },
+  storage: { session: area(store), local: area(local) },
   windows: { getLastFocused: async () => wins[0], getAll: async () => wins },
   tabs: {
     onCreated: { addListener: (f: any) => (created = f) },
@@ -22,7 +24,7 @@ const chrome: any = {
     get: async (id: number) => { if (stalled.tabs) return never(); if (!tabs.has(id)) throw new Error(`No tab with id: ${id}`); return { ...tabs.get(id)! } },
     create: async ({ windowId, active }: any) => { const t = { id: ++nextId, windowId, groupId: -1, active }; tabs.set(t.id, t); return { ...t } },
     query: async (q: any) => stalled.tabs || (stalled.win && q.windowId !== undefined) ? never() : [...tabs.values()].filter((t) => (q.groupId === undefined || t.groupId === q.groupId) && (q.windowId === undefined || t.windowId === q.windowId)),
-    remove: async (id: number) => void tabs.delete(id),
+    remove: async (id: number) => (held.has(id) ? never() : void tabs.delete(id)),
     group: async ({ tabIds, groupId }: any) => {
       if (stalled.group(tabIds[0])) return never()
       const g = groupId ?? ++nextId
@@ -52,6 +54,7 @@ beforeEach(() => {
   stalled.update = false
   stalled.tabs = false
   stalled.win = false
+  held.clear()
 })
 afterEach(async () => { for (const id of ['A', 'B']) await closeSession(id) })
 
@@ -113,7 +116,7 @@ test('会话结束时列不出标签（清单模式）：按记着的编号关�
   stalled.tabs = true
   await closeSession('A')
   expect(tabs.has(main)).toBe(false)
-}, 45000)
+}, 70000)
 test('网页弹出新标签时查「谁打开的」没回话：再问一次，不当成不是本会话的', async () => {
   const s = await beginCall('A')
   const child = await chrome.tabs.create({ windowId: 1 })
@@ -167,4 +170,49 @@ test('开新窗口迟到：放弃等待之后才开出来的，立刻关掉', as
   open({ id: 77, tabs: [{ id: 770, windowId: 77 }] })
   await Bun.sleep(20)
   expect(closed).toEqual([77])
+}, 14000)
+
+// 页面弹「离开此页？」时，关标签的请求不返回，标签也还在
+const ownedKeys = () => Object.keys(local.ownedGroups ?? {})
+const twoTabs = async (id: string) => {
+  const s = await beginCall(id)
+  const extra = await chrome.tabs.create({ windowId: 1 })
+  await joinGroup(s, extra.id)
+  endCall(s)
+  return { s, main: s.mainTabId as number, extra: extra.id as number }
+}
+test.each([['标签组', false], ['清单', true]])('%s：关整组时有标签没关掉，只报真关掉的；没关掉的还归本会话，再关一次就清掉', async (_n, list) => {
+  stalled.group = () => list
+  const { s, main, extra } = await twoTabs('A')
+  held.add(extra)
+  expect(await closeGroup('A')).toEqual({ closedTabIds: [main], openTabIds: [extra] })
+  expect(tabs.has(extra)).toBe(true)
+  await admit(s, extra) // 还能操作它
+  expect((await beginCall('A', { lazy: true })).mainTabId).toBe(extra) // 主标签改成还在的那个，不另开空白页
+  endCall(s)
+  held.clear()
+  expect(await closeGroup('A')).toEqual({ closedTabIds: [extra] })
+  expect(tabs.has(extra)).toBe(false)
+  expect(await listTabs(s)).toEqual([])
+}, 60000)
+test('标签组：没关掉时登记还在；会话结束也没关掉，留给孤儿清理去关', async () => {
+  const { s, extra } = await twoTabs('claude-code-0000000f@left')
+  const key = `left|${s.color}`
+  held.add(extra)
+  await closeGroup(s.id)
+  expect(ownedKeys()).toContain(key)
+  await closeSession(s.id)
+  expect(ownedKeys()).toContain(key)
+  expect(tabs.has(extra)).toBe(true)
+  held.clear()
+  expect(await sweepOrphans()).toBe(1)
+  expect(tabs.has(extra)).toBe(false)
+}, 60000)
+test('关标签报错但标签早就没了：算关掉', async () => {
+  const { main, extra } = await twoTabs('A')
+  const remove = chrome.tabs.remove
+  chrome.tabs.remove = async (id: number) => { tabs.delete(id); throw new Error(`No tab with id: ${id}`) }
+  try {
+    expect(await closeGroup('A')).toEqual({ closedTabIds: [main, extra] })
+  } finally { chrome.tabs.remove = remove }
 }, 14000)

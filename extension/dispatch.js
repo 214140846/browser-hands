@@ -4,7 +4,7 @@ import { redactUrl, redactTitle } from './redact.js'
 import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
 import { CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
-import { api, callLimitMs, createTab, limited, makeTrail } from './limits.js'
+import { api, callLimitMs, createTab, getTab, limited, makeTrail } from './limits.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
 import { setDeadline, timeLeft } from './inject.js'
 import { navigate as navigateTab } from './navigate.js'
@@ -528,9 +528,15 @@ async function tabsCreate(_params, s) {
   return { tabId: tab.id, title: '', url: 'about:blank' }
 }
 
-async function tabsClose(params) {
-  await api.tabs.remove(params.tabId)
-  return { tabId: params.tabId }
+async function tabsClose({ tabId }) {
+  try {
+    await api.tabs.remove(tabId)
+  } catch (e) {
+    if (e?.code !== 'browser_timeout') throw e
+    // 页面弹「离开此页？」时，关标签的请求一直不返回。标签还在就是没关掉
+    if (await getTab(tabId)) throw fail('tab_not_closed', `Tab ${tabId} is still open. The page is probably asking "Leave site?" because it has unsaved changes.`)
+  }
+  return { tabId }
 }
 
 async function navigateTool(params, s, _g, signal) {
