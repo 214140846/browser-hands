@@ -54,9 +54,11 @@ beforeEach(() => {
   stalled.update = false
   stalled.tabs = false
   stalled.win = false
-  held.clear()
 })
-afterEach(async () => { for (const id of ['A', 'B']) await closeSession(id) })
+afterEach(async () => {
+  held.clear() // 先放开，收尾才关得掉
+  for (const id of ['A', 'B']) await closeSession(id)
+})
 
 test('一个会话的分组调用卡住时，别的会话照常开工', async () => {
   const first = nextId + 1
@@ -208,6 +210,22 @@ test('标签组：没关掉时登记还在；会话结束也没关掉，留给�
   expect(await sweepOrphans()).toBe(1)
   expect(tabs.has(extra)).toBe(false)
 }, 60000)
+test('关完去查标签，浏览器没回话：不当成已关', async () => {
+  const { main, extra } = await twoTabs('A')
+  const { get } = chrome.tabs
+  chrome.tabs.get = (id: number) => (id === extra ? never() : get(id))
+  try {
+    expect(await closeGroup('A')).toEqual({ closedTabIds: [main], openTabIds: [extra] })
+  } finally { chrome.tabs.get = get }
+}, 30000)
+test('没关掉的标签还在时要 new_window：报错写明另一条路，不让 agent 绕回 tabs_close_group', async () => {
+  const { extra } = await twoTabs('A')
+  held.add(extra)
+  await closeGroup('A')
+  const e = await beginCall('A', { newWindow: true }).then(() => undefined, (x: any) => x)
+  expect(e.code).toBe('invalid_params')
+  expect(e.message).toContain('tabs_create_mcp')
+}, 30000)
 test('关标签报错但标签早就没了：算关掉', async () => {
   const { main, extra } = await twoTabs('A')
   const remove = chrome.tabs.remove

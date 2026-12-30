@@ -339,6 +339,7 @@ describe('标签管理', () => {
     expect(t).toContain('Leave site?')
     expect(t).toContain('force: true')
     expect(t).toContain('may be closed when your session ends')
+    expect(t).toContain('answer_dialog cannot')
   })
   test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {
     S.replies.set('tabs_close_group', new Error('unknown_method: no handler registered for "tabs_close_group"'))

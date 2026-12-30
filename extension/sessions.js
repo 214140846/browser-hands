@@ -240,7 +240,7 @@ async function repairList(s, lazy, newWindow) {
 
 async function repair(s, lazy, newWindow) {
   if (newWindow && (await sessionTabs(s)).length)
-    throw Object.assign(new Error('new_window only works while the session has no tabs. Call tabs_close_group first, then try again.'), { code: 'invalid_params' })
+    throw Object.assign(new Error('new_window only works while the session has no tabs. Call tabs_close_group first, then try again. If a tab cannot be closed, use tabs_create_mcp instead: it opens a tab next to it.'), { code: 'invalid_params' })
   return listed(s) || (await groupsUnusable()) ? repairList(s, lazy, newWindow) : repairGroup(s, lazy, newWindow)
 }
 
