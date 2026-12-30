@@ -82,7 +82,7 @@
 | `tab_not_found` | Tab not found, probably closed. Use tabs_context_mcp to see current tab ids. |
 | `debugger_detached` | The debugger connection dropped (e.g. the user opened DevTools). Retry once. |
 | `debugger_attach_failed` | Cannot attach the debugger. Close DevTools on this tab, or check for another debugging tool using it. |
-| `tab_not_closed` | answer_dialog cannot answer this. To discard the changes, close it again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, ask the user to save them now: the tab may be closed when your session ends. |
+| `tab_not_closed` | answer_dialog cannot answer this. To discard the changes, close it again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, leave the tab open and tell the user: it stays open after your session ends. |
 | `page_navigated_or_closed` | The page navigated or closed mid-action. Run read_page to get the current page first. |
 | `page_loading` | The page is still loading, navigating or busy. Read the page before you repeat a click or typing: it may have taken effect. |
 | `chrome_protected_page` | Built-in browser pages cannot be controlled. Navigate to an http(s) page first. |

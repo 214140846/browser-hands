@@ -195,7 +195,7 @@
 | `tabs_context_mcp` | 给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时先发一次 `{ session_name?, createIfEmpty?: true, new_window?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
 | `tabs_create_mcp` | `tabs_create_mcp`，`{}` | 说明新建了标签并含新标签 id（十进制），后接标签块 |
 | `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块 |
-| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。插件返回的 `openTabIds` 非空时不说已关掉整组：分别列出关掉的和还开着的 id，写明多半是页面在问「Leave site?」、`answer_dialog` 答不了它、标签仍归本会话、怎样丢弃内容再关（先重试，还开着就 `navigate` 加 `force: true` 后再关），以及会话结束时标签可能被关掉、内容重要就请用户先保存或自己关；结果不算错误。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
+| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。插件返回的 `openTabIds` 非空时不说已关掉整组：分别列出关掉的和还开着的 id，写明多半是页面在问「Leave site?」、`answer_dialog` 答不了它、标签仍归本会话、怎样丢弃内容再关（先重试，还开着就 `navigate` 加 `force: true` 后再关），以及内容可能重要时就留着标签并告诉用户：会话结束后它们还开着，由用户自己关；结果不算错误。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
 
 ### 6.2 读页面
 

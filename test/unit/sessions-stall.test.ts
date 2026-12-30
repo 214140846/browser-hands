@@ -44,7 +44,7 @@ const chrome: any = {
 ;(globalThis as any).chrome = chrome
 const { setBrowser } = (await import('../../extension/browser.js')) as any
 await setBrowser('chrome')
-const { admit, beginCall, closeGroup, endCall, closeSession, joinGroup, listTabs, setTask, sweepOrphans } = (await import('../../extension/sessions.js')) as any
+const { admit, beginCall, closeGroup, endCall, closeSession, joinGroup, knownOpen, listTabs, setTask, sweepOrphans, tellOpen } = (await import('../../extension/sessions.js')) as any
 const timed = async (p: Promise<any>) => { const t = Date.now(); const v = await p; return { v, ms: Date.now() - t } }
 
 beforeEach(() => {
@@ -175,7 +175,6 @@ test('开新窗口迟到：放弃等待之后才开出来的，立刻关掉', as
 }, 14000)
 
 // 页面弹「离开此页？」时，关标签的请求不返回，标签也还在
-const ownedKeys = () => Object.keys(local.ownedGroups ?? {})
 const twoTabs = async (id: string) => {
   const s = await beginCall(id)
   const extra = await chrome.tabs.create({ windowId: 1 })
@@ -193,22 +192,10 @@ test.each([['标签组', false], ['清单', true]])('%s：关整组时有标签�
   expect((await beginCall('A', { lazy: true })).mainTabId).toBe(extra) // 主标签改成还在的那个，不另开空白页
   endCall(s)
   held.clear()
-  expect(await closeGroup('A')).toEqual({ closedTabIds: [extra] })
+  tellOpen([extra]) // 结果告诉过 agent，它还要关
+  expect(await closeGroup('A', knownOpen())).toEqual({ closedTabIds: [extra] })
   expect(tabs.has(extra)).toBe(false)
   expect(await listTabs(s)).toEqual([])
-}, 60000)
-test('标签组：没关掉时登记还在；会话结束也没关掉，留给孤儿清理去关', async () => {
-  const { s, extra } = await twoTabs('claude-code-0000000f@left')
-  const key = `left|${s.color}`
-  held.add(extra)
-  await closeGroup(s.id)
-  expect(ownedKeys()).toContain(key)
-  await closeSession(s.id)
-  expect(ownedKeys()).toContain(key)
-  expect(tabs.has(extra)).toBe(true)
-  held.clear()
-  expect(await sweepOrphans()).toBe(1)
-  expect(tabs.has(extra)).toBe(false)
 }, 60000)
 test('关完去查标签，浏览器没回话：不当成已关', async () => {
   const { main, extra } = await twoTabs('A')

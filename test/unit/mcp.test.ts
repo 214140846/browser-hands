@@ -338,7 +338,7 @@ describe('标签管理', () => {
     expect(t).toMatch(/Still open: 12, 13\b/)
     expect(t).toContain('Leave site?')
     expect(t).toContain('force: true')
-    expect(t).toContain('may be closed when your session ends')
+    expect(t).toContain('stay open after your session ends')
     expect(t).toContain('answer_dialog cannot')
   })
   test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {

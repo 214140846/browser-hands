@@ -124,7 +124,7 @@ const tabsCloseGroup: Handler = async (c) => {
   const open: number[] = Array.isArray(r?.openTabIds) ? r.openTabIds : []
   if (open.length)
     return {
-      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. answer_dialog cannot answer that. The tabs still belong to you. To discard the changes, call tabs_close_group again. If a tab still stays open, open any page in it with navigate and force: true, then call tabs_close_group once more. If the changes may matter to the user, ask the user to save them now, or to close the tabs by hand: they may be closed when your session ends.`,
+      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. answer_dialog cannot answer that. The tabs still belong to you. To discard the changes, call tabs_close_group again. If a tab still stays open, open any page in it with navigate and force: true, then call tabs_close_group once more. If the changes may matter to the user, leave the tabs open and tell the user: they stay open after your session ends, and the user closes them.`,
       tabs: false,
     }
   return {
@@ -198,7 +198,7 @@ const DEFS: Record<string, Def> = {
     batch: true,
   },
   tabs_close_group: {
-    desc: 'Close your whole tab group (every tab in it) when your browser work is done. The group also closes on its own when this MCP session ends. A later tool call that needs a tab opens a new group.',
+    desc: 'Close your whole tab group (every tab in it) when your browser work is done. The group also closes on its own when this MCP session ends, except tabs that refused to close. A later tool call that needs a tab opens a new group.',
     shape: {},
     run: tabsCloseGroup,
   },

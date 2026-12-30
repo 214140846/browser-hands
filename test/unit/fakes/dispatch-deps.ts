@@ -239,6 +239,9 @@ export function makeFakes() {
     closeSession: async (sid: string) => ({ closedFake: sid }),
     closeGroup: async (sid: string) => ({ closedGroupFake: sid }),
     reopen: async () => 555,
+    closeOwnTab: async () => true,
+    knownOpen: () => new Set([7]),
+    tellOpen: () => {},
   })
 
   const reset = () => {
