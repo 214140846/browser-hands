@@ -629,23 +629,24 @@ describe('tabs_context_mcp / tabs_create_mcp / tabs_close_mcp', () => {
   })
   test('关闭组内标签：返回 { tabId }', async () => {
     expect(await H('tabs_close_mcp', { tabId: 101 })).toEqual({ tabId: 101 })
-    expect(first('tabs.remove').args[0]).toBe(101)
+    expect(first('closeOwnTab').args.slice(0, 2)).toEqual([sess(), 101])
   })
   test('关闭组外标签：准入失败，不关', async () => {
     expect((await caught(H('tabs_close_mcp', { tabId: 404 }))).code).toBe('tab_outside_group')
-    expect(f.named('tabs.remove')).toHaveLength(0)
+    expect(f.named('closeOwnTab')).toHaveLength(0)
   })
-  test('tabs_close_mcp：请求没返回、标签还在 → 报 tab_not_closed；标签其实没了 → 算关掉', async () => {
-    const { remove, get } = f.chrome.tabs
-    f.chrome.tabs.remove = async () => { throw Object.assign(new Error('no answer'), { code: 'browser_timeout' }) }
-    try {
-      f.chrome.tabs.get = async (id: number) => ({ id })
-      const e = await caught(H('tabs_close_mcp', { tabId: 101 }))
-      expect(e.code).toBe('tab_not_closed')
-      expect(e.message).toContain('101')
-      f.chrome.tabs.get = async () => { throw new Error('No tab with id') }
-      expect(await H('tabs_close_mcp', { tabId: 101 })).toEqual({ tabId: 101 })
-    } finally { Object.assign(f.chrome.tabs, { remove, get }) }
+  test('tabs_close_mcp：没关掉 → 报 tab_not_closed，写明编号；结果送到 agent 了才记它知道', async () => {
+    f.over.closeOwnTab = async () => false
+    const e = await caught(H('tabs_close_mcp', { tabId: 101 }))
+    expect(e.code).toBe('tab_not_closed')
+    expect(e.message).toContain('101')
+    expect(first('closeOwnTab').args[2]).toEqual(new Set([7])) // 收到调用那一刻 agent 知道的
+    expect(first('tellOpen').args).toEqual([[101]])
+  })
+  test('tabs_close_group：没关掉的随结果送到了，才记 agent 知道', async () => {
+    f.over.closeGroup = async () => ({ closedTabIds: [], openTabIds: [5, 6] })
+    await H('tabs_close_group', {})
+    expect(first('tellOpen').args).toEqual([[5, 6]])
   })
 })
 
@@ -1397,6 +1398,18 @@ describe('webmcp_list / webmcp_call 与页面自动提示', () => {
 describe('整次调用的时限', () => {
   const soon = (ms = 60) => Date.now() + ms // server 给的截止时刻；用它把时限压短，不必真等 45 秒
   const { dropConnection } = mod as any
+
+  test('「没关掉」的结果出来前已超时或断线：没送到 agent，不能记成它知道', async () => {
+    for (const cut of ['超时', '断线']) {
+      f.over.closeGroup = async () => (await Bun.sleep(120), { closedTabIds: [], openTabIds: [5] })
+      const p = handle('tabs_close_group', {}, SID, cut === '超时' ? soon(40) : undefined).catch(() => {})
+      await Bun.sleep(20)
+      if (cut === '断线') dropConnection()
+      await p
+      await Bun.sleep(130)
+      expect(f.named('tellOpen')).toHaveLength(0)
+    }
+  })
 
   test('某一步永不返回：到时报 call_timeout，说清做完了哪几步、卡在哪一步、没有发出输入', async () => {
     f.over.beginClickInterception = () => new Promise(() => {})

@@ -32,7 +32,7 @@ const HINTS = {
   navigated_away: 'The tab navigated to another site during the call, so the action was not run. Check where the tab is now (read_page / tabs_context_mcp) before continuing.',
   ref_stale: 'The element this ref pointed to is gone. Get a fresh ref with read_page or find.',
   tab_outside_group: 'This tab is not in the session tab group. List usable tabs with tabs_context_mcp, or open one with tabs_create_mcp.',
-  tab_not_closed: 'answer_dialog cannot answer this. To discard the changes, close it again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, ask the user to save them now: the tab may be closed when your session ends.',
+  tab_not_closed: 'answer_dialog cannot answer this, and tabs_close_group does not try this tab again. To discard the changes, call tabs_close_mcp on this tab again. If it still stays open, open any page in it with navigate and force: true, then close it once more. If they may matter to the user, leave the tab open and tell the user: it stays open after your session ends.',
   tab_not_found: 'Tab not found, probably closed. Use tabs_context_mcp to see current tab ids.',
   debugger_detached: 'The debugger connection dropped (e.g. the user opened DevTools). Retry once.',
   debugger_attach_failed: 'Cannot attach the debugger. Close DevTools on this tab, or check for another debugging tool using it.',

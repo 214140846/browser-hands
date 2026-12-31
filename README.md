@@ -362,7 +362,7 @@ No. The agent drives Chrome through the Browser Hands extension, not through Pla
 It can take a screenshot of a tab it controls (`computer` → `screenshot`). It cannot see other apps or your desktop.
 
 **Can several agents use the same Chrome at the same time?**
-Yes. Each agent session gets its own tab group and can only act on tabs inside it. The group is titled with the project folder and, for Claude Code, the session title (other clients get a short session code), so you can tell the groups apart. When the agent's MCP session ends, its tab group closes. Groups left over from a crash, an extension reload or a browser restart close the next time the extension starts; groups you made yourself are never touched. In our test, 3 agents ran the same flow at once with 0 actions on the wrong tab (see [Benchmarks](#benchmarks)).
+Yes. Each agent session gets its own tab group and can only act on tabs inside it. The group is titled with the project folder and, for Claude Code, the session title (other clients get a short session code), so you can tell the groups apart. When the agent's MCP session ends, its tab group closes, except tabs that refused to close because of unsaved changes: those stay open for you, and the group title starts with ❗. Groups left over from a crash, an extension reload or a browser restart close the next time the extension starts; groups you made yourself are never touched. In our test, 3 agents ran the same flow at once with 0 actions on the wrong tab (see [Benchmarks](#benchmarks)).
 
 **Is it safe to let an agent control my Chrome?**
 Treat it like giving a person your unlocked laptop: the agent can do what you can do in the pages it opens. Browser Hands limits the risk in these ways:

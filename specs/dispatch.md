@@ -33,6 +33,9 @@
 | `./sessions.js` | `admit` | `(s: Session, tabId: number) => Promise<void>` | 标签不属于本会话时 reject（`code: 'tab_outside_group'`） |
 | `./sessions.js` | `resolveTabId` | `(params: object, s: Session) => number` | 决定本次操作哪个标签（调用方给了 `tabId` 用它，否则用会话主标签） |
 | `./sessions.js` | `listTabs` | `(s: Session) => Promise<Tab[]>` | 本会话标签组里的标签，元素形如 `chrome.tabs.Tab`（本模块读 `id`、`title`、`url`、`pendingUrl`，均可能缺） |
+| `./sessions.js` | `closeOwnTab` | `(s: Session, tabId: number, known: Set<number>) => Promise<boolean>` | 关掉一个标签，返回关掉没有 |
+| `./sessions.js` | `knownOpen` | `() => Set<number>`，同步 | 每次收到调用时取一次，传给 `closeOwnTab`：排队期间才拒绝关闭的，agent 还不知道 |
+| `./sessions.js` | `tellOpen` | `(tabIds: number[]) => void`，同步 | 带 `openTabIds` 的结果或错误确实成为这次调用的结局之后调用；整次超时、被停止或连接断开时不调用 |
 | `./sessions.js` | `joinGroup` | `(s: Session, tabId: number) => Promise<void>` | 把新开的标签并入会话标签组 |
 | `./sessions.js` | `setTask` | `(s: Session, name: string, byAgent?: boolean) => Promise<void>` | `tabs_context_mcp` 的参数带字符串 `session_name`（或只带 `default_name`，此时 `byAgent` 为 `false`）时调用，设任务名并刷新标签组标题 |
 | `./sessions.js` | `closeSession` | `(sessionId: string) => Promise<object>` | 清理会话；其结果就是 `session_closed` 的结果 |
@@ -381,7 +384,7 @@
 |---|---|
 | `tabs_context_mcp` | 先处理任务名：`params.session_name` 是字符串 → `setTask(s, session_name)`；否则 `params.default_name` 是字符串 → `setTask(s, default_name, false)`；都不是则不调用。再 `listTabs(s)` 得到标签数组，返回 `{ availableTabs, tabGroupId: s.groupId, initialTabId: s.mainTabId }`。`availableTabs` 与原数组同序，每项 `{ tabId: 标签 id, title: redactTitle(标题, 地址), url: redactUrl(地址) }`；其中「地址」见下表；标题缺省按 `''`；`redactTitle` 的第二个参数是未脱敏的地址。 |
 | `tabs_create_mcp` | `listTabs(s)` 为空（会话标签已全关）→ `reopen(s)`，返回 `{ tabId: reopen 的结果, title: '', url: 'about:blank' }`，不再另开标签。否则在会话所属窗口（`s.windowId`）里新开一个**不激活**的标签，地址 `about:blank`；开出后 `joinGroup(s, 新标签 id)`；返回 `{ tabId: 新标签 id, title: '', url: 'about:blank' }`。参数里的 `tabId` 不做准入。`joinGroup` 失败时关掉刚开的标签，再抛出原错误 |
-| `tabs_close_mcp` | `chrome.tabs.remove(params.tabId)`；返回 `{ tabId: params.tabId }`。浏览器没回话（`browser_timeout`）时查一次标签：还在 → reject `tab_not_closed`；已经没了 → 照常返回。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
+| `tabs_close_mcp` | `closeOwnTab(s, params.tabId, 收到调用时的 knownOpen())`：真 → 返回 `{ tabId: params.tabId }`；假 → reject `tab_not_closed`，message 含编号，错误对象带 `openTabIds: [编号]`。它抛的错误透传。（`params.tabId` 在给了时已在 4.2 节准入；组外标签不会被关。缺省时的行为不约束） |
 | `navigate` | `navigate(tabId, params, signal)`（`params` 内容原样交给它）；成功后 `recordAction(s, tabId, 'navigate', params, 结果)` 并等它完成；返回 `{ tabId, ...结果 }`，若 `peekTools(tabId)` 探测到至少 1 个 WebMCP 工具则另附非空字符串 `webmcpHint`（探测异常静默忽略）。失败：错误透传，不记帧 |
 | `jev_observe` | `observe(tabId, { max: params.max }, signal)`——对象里只有 `max` 这一个键，`params.max` 没给就是 `undefined`（不代为填缺省）；结果**原样**返回，不加 `tabId` |
 | `gif_creator` | `gifCreator(params, s, tabId, signal)`；返回 `{ tabId, ...结果 }` |

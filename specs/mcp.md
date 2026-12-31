@@ -144,7 +144,7 @@
 
 ### 5.3.1 插件版本过旧提醒
 
-仅 `tabs_context_mcp`：选中浏览器的 `info.extensionVersion`（点分数字，逐段比较）低于服务端自己的版本时，结果文字末尾多一段提醒，内含插件版本号、服务端版本号和「到 chrome://extensions 重新加载」的意思；文案自定。版本相等、更高、或没有该字段时无此段。其他工具不加。
+仅 `tabs_context_mcp`：选中浏览器的 `info.extensionVersion`（点分数字，逐段比较）低于服务端自己的版本时，结果文字末尾多一段提醒，内含插件版本号、服务端版本号和「到 chrome://extensions 重新加载」的意思；文案自定。版本相等、更高、或没有该字段时无此段。其他工具不加；关标签的两个工具在有标签没关掉时另有「旧插件」那段（6.1）。
 
 ### 5.4 脱敏
 
@@ -194,8 +194,8 @@
 |---|---|---|
 | `tabs_context_mcp` | 给了 `session_name`、`createIfEmpty: true` 或 `new_window: true` 时先发一次 `{ session_name?, createIfEmpty?: true, new_window?: true }`（见第 2 节）；然后是附标签块的那次调用 | 只有标签块；块内无「执行所在标签」。首个 JSON 行就是上面说的那一行 |
 | `tabs_create_mcp` | `tabs_create_mcp`，`{}` | 说明新建了标签并含新标签 id（十进制），后接标签块 |
-| `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块 |
-| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。插件返回的 `openTabIds` 非空时不说已关掉整组：分别列出关掉的和还开着的 id，写明多半是页面在问「Leave site?」、`answer_dialog` 答不了它、标签仍归本会话、怎样丢弃内容再关（先重试，还开着就 `navigate` 加 `force: true` 后再关），以及会话结束时标签可能被关掉、内容重要就请用户先保存或自己关；结果不算错误。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
+| `tabs_close_mcp` | `tabs_close_mcp`，`{ tabId }`（客户端给的值） | 说明关了标签并含插件返回的 id，后接标签块。插件报 `tab_not_closed`、且插件低于 0.2.9 或没报版本时，错误文字后面加「旧插件」那段（见下一行），`browser_batch` 里也一样 |
+| `tabs_close_group` | `tabs_close_group`，`{}` | 说明关掉了整个组，含关掉的标签数和各 id（十进制）。插件返回的 `openTabIds` 非空时不说已关掉整组：分别列出关掉的和还开着的 id，写明多半是页面在问「Leave site?」、`answer_dialog` 答不了它、标签仍归本会话、怎样丢弃内容再关（用 `tabs_close_mcp` 指名关，还开着就 `navigate` 加 `force: true` 后再关），以及再调 `tabs_close_group` 不会关它们，内容可能重要时就留着标签并告诉用户：会话结束后它们还开着，由用户自己关。插件低于 0.2.9 或没报版本时最后这部分不成立，换成「旧插件」那段：会话结束时，或再调 `tabs_close_group` 时，会关掉还开着的标签、没保存的内容会丢；内容可能重要就别再调，请用户现在就保存，或到 `chrome://extensions` 重新加载，重新加载之后标签会留着；结果不算错误。**不附标签块**：附标签块要再查一次标签，关组之后不该再碰会话。插件报 `unknown_method`（旧版插件）时，结果为错误，文字以 `unknown_method` 开头并含 `chrome://extensions`（提示重新加载扩展） |
 
 ### 6.2 读页面
 

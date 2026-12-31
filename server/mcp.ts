@@ -25,7 +25,7 @@ type Img = { data: string; mimeType: string }
 type Piece = { type: 'text'; text: string } | ({ type: 'image' } & Img)
 // 处理函数的产出：tabs 为 false 时不附标签块；否则 exec 为「执行所在标签」
 type Out = { text: string; image?: Img; tabs: false | { exec?: number } }
-type Ctx = { conn: Conn; sid: string }
+type Ctx = { conn: Conn; sid: string; extVersion?: string }
 type Handler = (c: Ctx, a: any) => Promise<Out>
 
 const msgOf = (e: unknown) => String((e as any)?.message ?? e)
@@ -114,6 +114,11 @@ const resizeWindow: Handler = (c, a) =>
       throw new Error('unknown_method: the browser extension is too old for mobile emulation, so nothing was resized. Ask the user to click Reload on Browser Hands at chrome://extensions, then call resize_window again. Do not switch to a CDP connection or another browser.')
     throw e
   })
+// 0.2.9 起，会话结束和关整组都不再关拒绝过的标签。更旧的插件都会再关一次，没保存的内容就丢了：不能说会留着
+const oldExtensionCloses = (c: Ctx) =>
+  olderThan(c.extVersion, '0.2.9')
+    ? `The browser extension is still an old version${c.extVersion ? ` (${c.extVersion})` : ''}: when your session ends, or if you call tabs_close_group, it closes tabs that are still open, and unsaved changes are lost. If they may matter to the user, do not call tabs_close_group, and ask the user now to save them, or to click Reload on Browser Hands at chrome://extensions. After the reload, the tabs stay open.`
+    : ''
 const tabsCloseGroup: Handler = async (c) => {
   const r = await plug(c, 'tabs_close_group', {}).catch((e) => {
     if (msgOf(e).startsWith('unknown_method'))
@@ -124,7 +129,7 @@ const tabsCloseGroup: Handler = async (c) => {
   const open: number[] = Array.isArray(r?.openTabIds) ? r.openTabIds : []
   if (open.length)
     return {
-      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. answer_dialog cannot answer that. The tabs still belong to you. To discard the changes, call tabs_close_group again. If a tab still stays open, open any page in it with navigate and force: true, then call tabs_close_group once more. If the changes may matter to the user, ask the user to save them now, or to close the tabs by hand: they may be closed when your session ends.`,
+      text: `Not every tab could be closed. Closed: ${ids.join(', ') || 'none'}. Still open: ${open.join(', ')}. These pages are probably asking "Leave site?" because they have unsaved changes. answer_dialog cannot answer that. The tabs still belong to you. To discard the changes of a tab, call tabs_close_mcp with its tabId. If it still stays open, open any page in it with navigate and force: true, then close it once more. ${oldExtensionCloses(c) || 'tabs_close_group does not try these tabs again. If the changes may matter to the user, leave the tabs open and tell the user: they stay open after your session ends, and the user closes them.'}`,
       tabs: false,
     }
   return {
@@ -137,7 +142,10 @@ const tabsCreate: Handler = async (c) => {
   return { text: `Created a new tab, tabId ${r.tabId}.`, tabs: {} }
 }
 const tabsClose: Handler = async (c, a) => {
-  const r = await plug(c, 'tabs_close_mcp', { tabId: a.tabId })
+  const r = await plug(c, 'tabs_close_mcp', { tabId: a.tabId }).catch((e) => {
+    const old = msgOf(e).startsWith('tab_not_closed') && oldExtensionCloses(c)
+    throw old ? new Error(`${msgOf(e)}\n\n${old}`) : e
+  })
   return { text: `Closed tab ${r.tabId}.`, tabs: {} }
 }
 const readPage: Handler = async (c, a) => {
@@ -405,7 +413,7 @@ const DEFS: Record<string, Def> = {
 }
 
 // ---------- 服务器与通用流程 ----------
-const SERVER_VERSION = '0.2.8'
+const SERVER_VERSION = '0.2.9'
 const server = new McpServer({ name: 'thundermcp', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
 const hinter = makeHinter()
 let sessionId = ''
@@ -451,7 +459,7 @@ async function withBrowser(name: string, args: any, body: (c: Ctx, info: any) =>
     const b = await chooseBrowser()
     if (!b.ok) return done([T(polish(b.text, noTrunc))], true)
     if (!sessionId) sessionId = `${server.server.getClientVersion()?.name ?? 'agent'}-${randomUUID().slice(0, 8)}@${basename(process.cwd()) || 'agent'}`
-    const c: Ctx = { conn: b.conn, sid: sessionId }
+    const c: Ctx = { conn: b.conn, sid: sessionId, extVersion: b.info.extensionVersion }
     try {
       const r = await body(c, b.info)
       return done(r.pieces, r.isError === true)

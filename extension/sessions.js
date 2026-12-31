@@ -3,13 +3,15 @@
 // 整个浏览器都走清单模式的判据只有两条，都不靠猜：没有 chrome.tabGroups；或 host 报告拉起它的是 Arc（Arc 有这个接口，但 chrome.tabs.group 永不返回）。
 // 另外 Dia 上单个会话可能中途转成清单模式，见 groupInto。
 import { browserKind } from './browser.js'
-import { api, createTab, createWindow, getTab, limited } from './limits.js'
+import { API_LIMIT_MS, api, createTab, createWindow, getTab, limited } from './limits.js'
 
 const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange']
 const IDLE_MS = 20000
 const OWNED_MAX = 100 // 本工具建过的组的登记上限（按最近使用保留）
+const GONE_POLL_MS = 100
+const GONE_WAIT_MS = 1000 // tabs.remove 返回之后，标签最多还能查到多久
 
-const sessions = new Map() // sessionId -> {name, task, taskByAgent, groupId, mainTabId, color, windowId, ownWindowId?, emptied, tabIds?, running, timer}；tabIds 只在清单模式有，ownWindowId 只在会话自己开了窗口时有
+const sessions = new Map() // sessionId -> {name, task, taskByAgent, groupId, mainTabId, color, windowId, ownWindowId?, emptied, tabIds?, kept?, running, timer}；tabIds 只在清单模式有，ownWindowId 只在会话自己开了窗口时有，kept = 组里有拒绝过关闭的标签（syncGroup 现查）
 let nextColor = 0
 let loaded
 // 本工具建过的组：`<标签文字>|<颜色>` -> 最近使用时间。存 storage.local（浏览器重启后还在），孤儿清理只认这里登记过的组
@@ -17,11 +19,17 @@ let owned = {}
 export const sessionClosedHooks = [] // (tabIds, sessionId) => void；调试器模块接在这里解除挂载
 
 function load() {
-  const read = () => Promise.all([chrome.storage.session.get(['sessions', 'nextColor']), chrome.storage.local.get('ownedGroups')])
-  return (loaded ??= limited('chrome.storage', read).then(([r, l]) => {
+  const read = () => Promise.all([chrome.storage.session.get(['sessions', 'nextColor']), chrome.storage.local.get(['ownedGroups', 'askedToClose', 'askedSince'])])
+  return (loaded ??= limited('chrome.storage', read).then(async ([r, l]) => {
     for (const [k, v] of Object.entries(r.sessions ?? {})) sessions.set(k, { ...v, id: k, running: 0, timer: null })
     nextColor = r.nextColor ?? 0
     owned = l.ownedGroups ?? {}
+    asked = l.askedToClose ?? {}
+    askedSince = l.askedSince ?? Date.now()
+    if (l.askedSince !== undefined) return
+    // 刚从不记名单的旧版升级上来：现在组里的标签，框可能正开着，全当成问过。以后靠登记时间认不准：同名同色的新会话会把时间刷新
+    for (const t of await api.tabs.query({}).catch(() => [])) if (t.groupId >= 0) asked[t.id] ??= false
+    await limited('chrome.storage.local.set', () => chrome.storage.local.set({ askedToClose: asked, askedSince })).catch(() => {})
   }).catch((e) => {
     loaded = undefined // 下次调用再读，不能一次失败就永远坏掉
     throw e
@@ -41,6 +49,7 @@ function save() {
 // ---------- 本工具建过的组（登记表） ----------
 const ownKey = (label, color) => `${label}|${color}`
 function remember(s) {
+  if (s.kept) return // 不登记，孤儿清理就不会关它
   const k = ownKey(labelOf(s), s.color)
   if (owned[k] !== undefined && Date.now() - owned[k] < 60000) return
   owned[k] = Date.now()
@@ -48,11 +57,11 @@ function remember(s) {
   owned = Object.fromEntries(keep)
   return limited('chrome.storage.local.set', () => chrome.storage.local.set({ ownedGroups: owned })).catch(() => {})
 }
-function forget(s) {
-  const k = ownKey(labelOf(s), s.color)
+const forget = (s) => forgetKey(ownKey(labelOf(s), s.color), s)
+function forgetKey(k, owner) {
   if (!(k in owned)) return
   // 别的存活会话还在用同样的文字和颜色时保留
-  if ([...sessions.values()].some((x) => x !== s && ownKey(labelOf(x), x.color) === k)) return
+  if ([...sessions.values()].some((x) => x !== owner && ownKey(labelOf(x), x.color) === k)) return
   delete owned[k]
   return limited('chrome.storage.local.set', () => chrome.storage.local.set({ ownedGroups: owned })).catch(() => {})
 }
@@ -67,7 +76,9 @@ function serial(owner, fn) {
 const closing = {}
 
 const labelOf = (s) => `${s.name}${s.task ? ` · ${s.task}` : ''}`
-const titleOf = (s) => `${s.running > 0 ? '⌛' : '✅'} ${labelOf(s)}`
+// ❗ = 组里有拒绝过关闭的标签。它不匹配 STATUS_RE，别的会话登记了同样的文字和颜色时，孤儿清理也不会误关
+const KEPT = '❗'
+const titleOf = (s) => `${s.kept ? KEPT : s.running > 0 ? '⌛' : '✅'} ${labelOf(s)}`
 const STATUS_RE = /^(?:⌛|✅) (.+)$/su
 
 // 显示名：会话 key 形如 `<客户端>-<8位hex>@<目录名>`，取 @ 后的目录名；没有 @（旧格式）就用整个 key。
@@ -160,10 +171,11 @@ async function pickWindow() {
 
 async function syncGroup(s) {
   if (listed(s) || s.groupId < 0) return
-  const tab = await groupTab(s.groupId)
-  if (!tab) return
-  const g = (await api.tabGroups.query({ windowId: tab.windowId })).find((x) => x.id === s.groupId)
+  const inGroup = await api.tabs.query({ groupId: s.groupId })
+  if (!inGroup.length) return
+  const g = (await api.tabGroups.query({ windowId: inGroup[0].windowId })).find((x) => x.id === s.groupId)
   if (!g) return
+  s.kept = inGroup.some((t) => refused(t.id))
   const title = titleOf(s)
   await remember(s)
   if (g.title === title && g.color === s.color) return
@@ -294,7 +306,7 @@ export function reopen(s) {
 export function joinGroup(s, tabId) {
   return serial(s, async () => {
     // 等到它入组时会话已经结束：没人再会关它，现在就关掉
-    if (sessions.get(s.id) !== s) return void (await api.tabs.remove(tabId).catch(() => {}))
+    if (sessions.get(s.id) !== s) return void (await closeTab(tabId))
     if (!listed(s)) {
       await groupInto(s, { tabIds: [tabId], groupId: s.groupId })
       if (!listed(s)) return
@@ -321,13 +333,83 @@ export const resolveTabId = (params, s) => params.tabId ?? s.mainTabId
 const sessionTabs = async (s) =>
   listed(s) ? aliveTabs(s.tabIds) : s.groupId >= 0 ? api.tabs.query({ groupId: s.groupId }) : aliveTabs([s.mainTabId])
 
+// ---------- 关标签 ----------
+// 页面弹「离开此页？」时标签关不掉。那个框没人答时再发一次关闭请求，浏览器就直接关掉标签，没保存的内容全丢。
+// 所以发请求之前先记下编号，标签消失才划掉。自动收尾（会话结束、孤儿清理、迟到的标签）一律跳过名单里的；
+// agent 关整组（tabs_close_group）也跳过：收尾照常要调它，不等于要丢掉内容。
+// 只有 agent 已经知道它没关掉、又指名再关它（tabs_close_mcp）时，才发第二次
+let asked = {} // tabId -> agent 知不知道它没关掉。存 storage.local：扩展重新加载后那个框还开着
+let askedSince = 0 // 从什么时候起有这份名单。之前登记的组是旧版留下的，不知道问没问过
+const asking = new Map() // tabId -> 还在等结果的那次请求
+const saveAsked = () => limited('chrome.storage.local.set', () => chrome.storage.local.set({ askedToClose: asked })).catch(() => {})
+const wasAsked = (id) => id in asked
+const refused = (id) => wasAsked(id) && !asking.has(id)
+
+/** 标签关掉了，或页面已经换掉了：之后可以照常关 */
+async function dropAsked(tabId) {
+  if (!wasAsked(tabId)) return
+  delete asked[tabId]
+  await saveAsked()
+}
+/** agent 此刻知道哪些没关掉。dispatch 收到调用时就拍下，传给 closeOwnTab */
+export const knownOpen = () => new Set(Object.keys(asked).filter((id) => asked[id]).map(Number))
+/** 「没关掉」的结果确实送出去了，才算 agent 知道 */
+export function tellOpen(ids) {
+  for (const id of ids) if (wasAsked(id)) asked[id] = true
+  saveAsked()
+}
+
+// 查不到才算关掉；还在，或浏览器没回话，都不算
+const isGone = (id) => getTab(id).then((t) => !t, () => false)
+async function goneWithin(id, ms) {
+  let over = ms <= 0
+  const timer = setTimeout(() => (over = true), ms)
+  try {
+    for (;;) {
+      if (await isGone(id)) return true
+      if (over) return false
+      await new Promise((r) => setTimeout(r, GONE_POLL_MS))
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// 关一个标签，所有关标签都走这里。问过的不再问，只看它还在不在；again 为真（agent 知道、还要关）才再问。
+// 给了 windowId 就连窗口一起关，否则只关标签：两种只能发一种，都发就是问了两次。
+// 返回 { gone: 真没了, error?: 浏览器直接退回请求时的报错 }。同一标签上一次还在等，就共用那次的结果
+function closeTab(id, { windowId, again } = {}) {
+  const already = asking.get(id)
+  if (already) return already
+  if (wasAsked(id) && !again) return isGone(id).then((gone) => ({ gone }))
+  const answer = (p) => p.then(() => ({ ok: true }), (e) => (e?.code === 'browser_timeout' ? {} : { error: e }))
+  const job = (async () => {
+    const first = !wasAsked(id)
+    if (first) {
+      asked[id] = false
+      await saveAsked()
+    }
+    const win = windowId === undefined ? undefined : await answer(api.windows.remove(windowId))
+    const viaWindow = win && !win.error
+    const r = viaWindow ? win : await answer(retryDrag(() => api.tabs.remove(id)))
+    // windows.remove 不等结果就返回，要自己等
+    const gone = await goneWithin(id, viaWindow ? API_LIMIT_MS : r.ok ? GONE_WAIT_MS : 0)
+    if (gone || (r.error && first)) await dropAsked(id) // 被浏览器直接退回的，等于没问过
+    return { gone, error: gone ? undefined : r.error }
+  })().finally(() => asking.delete(id))
+  asking.set(id, job)
+  return job
+}
+
 // 关掉一批标签。某个窗口的标签会被全部关掉时，先在该窗口开一个普通新标签页（不入组）：
 // 窗口关了在 Windows / Linux 上可能让整个浏览器退出。会话自己开的窗口（ownWindowId）里没有别的标签时整个关掉，
 // 除非它是最后一个窗口。要直接关窗口：Dia 关掉窗口里最后一个标签后会自己补一个新标签页，窗口关不掉。
-// 页面弹「离开此页？」时标签关不掉，所以关完逐个去查：closed 是真没了的，left 是还在或查不到的
+// 返回 closed（真没了的）和 left（还在或查不到的）
 async function closeTabs(tabs, ownWindowId) {
+  const todo = tabs.filter((t) => !refused(t.id))
   const byWindow = new Map()
-  for (const t of tabs) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
+  for (const t of todo) byWindow.set(t.windowId, [...(byWindow.get(t.windowId) ?? []), t.id])
+  let last // 自己开的窗口里留到最后、连窗口一起关的那个。问过的不行：框已经开着，windows.remove 对它不起作用
   for (const [windowId, ids] of byWindow) {
     const all = await api.tabs.query({ windowId }).catch(() => null)
     // 查不到时也开一个：多一个空标签，好过把用户的窗口关没。放在后台，不切走用户正看的标签
@@ -337,19 +419,52 @@ async function closeTabs(tabs, ownWindowId) {
     }
     if (!all.length || !all.every((t) => ids.includes(t.id))) continue
     const own = windowId === ownWindowId && (await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])).length > 1
-    if (own) await api.windows.remove(windowId).catch(() => {})
+    if (own) last = ids.find((id) => !wasAsked(id))
     else await api.tabs.create({ windowId, active: true }).catch(() => {})
   }
-  const gone = await Promise.all(tabs.map(async (t) => {
-    await api.tabs.remove(t.id).catch(() => {})
-    return getTab(t.id).then((x) => !x, () => false)
-  }))
-  const pick = (want) => tabs.filter((_t, i) => gone[i] === want).map((t) => t.id)
-  return { closed: pick(true), left: pick(false) }
+  const gone = new Set()
+  const close = async (id, windowId) => (await closeTab(id, { windowId })).gone && gone.add(id)
+  await Promise.all(todo.filter((t) => t.id !== last).map((t) => close(t.id)))
+  if (last !== undefined) {
+    // 前面的可能没关掉，用户也可能刚在这个窗口里开了标签：只剩它自己时才关窗口
+    const rest = await api.tabs.query({ windowId: ownWindowId }).catch(() => [])
+    await close(last, rest.length === 1 && rest[0].id === last ? ownWindowId : undefined)
+  }
+  const ids = tabs.map((t) => t.id)
+  return { closed: ids.filter((id) => gone.has(id)), left: ids.filter((id) => !gone.has(id)) }
+}
+
+// 拒绝关闭的标签留在原来的组里：撤销登记，标题前缀换成 ❗。
+// 浏览器重启后标签编号会变，孤儿清理靠这个认出不该关它。以界面上的标题为准：改名可能没成功过，也可能会话已改走清单模式
+async function markKept(ids, s) {
+  if (await groupsUnusable()) return
+  const stay = ids.filter(refused)
+  if (!stay.length) return
+  const seen = new Set()
+  const shells = (await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])).filter(isShell).map((w) => w.id)
+  for (const id of stay) {
+    const tab = await getTab(id).catch(() => null)
+    if (!(tab?.groupId >= 0) || seen.has(tab.groupId)) continue
+    seen.add(tab.groupId)
+    if (shells.includes(tab.windowId)) continue // 空壳窗口里的组查不了也改不了
+    const g = (await api.tabGroups.query({ windowId: tab.windowId }).catch(() => [])).find((x) => x.id === tab.groupId)
+    const m = STATUS_RE.exec(g?.title ?? '')
+    if (!m) continue
+    await forgetKey(ownKey(m[1], g.color), s)
+    await limited('chrome.tabGroups.update', () => chrome.tabGroups.update(g.id, { title: `${KEPT} ${m[1]}` }), RENAME_WAIT_MS).catch(() => {})
+  }
+}
+
+// 关掉会话的一个标签（tabs_close_mcp），返回关掉没有。known 见 knownOpen
+export async function closeOwnTab(s, tabId, known) {
+  const { gone, error } = await closeTab(tabId, { again: known?.has(tabId) })
+  if (error) throw error
+  if (!gone) await serial(s, () => markKept([tabId], s))
+  return gone
 }
 
 // 关掉会话的整个标签组（tabs_close_group）：会话还在，之后要用标签的调用会新开一个组。
-// 没关掉的标签（openTabIds）仍归本会话，登记也留着：能接着操作，也能再关一次
+// 没关掉的标签（openTabIds）仍归本会话：能接着操作，也能用 tabs_close_mcp 指名再关
 export async function closeGroup(sessionId) {
   await load()
   const s = sessions.get(sessionId)
@@ -361,12 +476,14 @@ export async function closeGroup(sessionId) {
       await forget(s)
       markEmpty(s)
     }
+    await markKept(left, s)
     await save()
     return { closedTabIds: closed, ...(left.length && { openTabIds: left }) }
   })
 }
 
-// MCP 断开（host 发 session_closed）：先跑各模块的收尾钩子（解除调试器等），再关掉会话的全部标签，组随之消失
+// MCP 断开（host 发 session_closed）：先跑各模块的收尾钩子（解除调试器等），再关掉会话的全部标签，组随之消失。
+// 拒绝过关闭的不再关，留给用户
 export async function closeSession(sessionId) {
   await load()
   const s = sessions.get(sessionId)
@@ -389,7 +506,9 @@ export async function closeSession(sessionId) {
     const { found, tabs } = await list()
     sessions.delete(sessionId)
     const { left } = await serial(closing, () => closeTabs(tabs, s.ownWindowId))
-    if (found && !left.length) await forget(s) // 有没关掉的就留着登记，下次启动时的孤儿清理还能认出这个组
+    await markKept(left, s)
+    // 浏览器直接退回请求的（比如用户正在拖标签）没问过页面：留着登记，下次启动时的孤儿清理再关
+    if (found && left.every(refused)) await forget(s)
     await save()
   })
   return {}
@@ -399,9 +518,12 @@ export async function closeSession(sessionId) {
 // 用户自己的组不在登记表里，不会被碰；Arc 不支持标签组，跳过。返回关掉的组数
 export async function sweepOrphans() {
   await load()
+  // 浏览器重启后标签编号全换了，旧的划掉
+  for (const id of Object.keys(asked).map(Number)) if (await isGone(id)) await dropAsked(id)
   if (await groupsUnusable()) return 0
   return serial(closing, async () => {
     let closed = 0
+    const kept = []
     const wins = (await api.windows.getAll({ windowTypes: ['normal'] })).filter((w) => !isShell(w))
     const groups = await Promise.all(wins.map((w) => api.tabGroups.query({ windowId: w.id }).catch(() => [])))
     for (const g of groups.flat()) {
@@ -409,9 +531,17 @@ export async function sweepOrphans() {
       if ([...sessions.values()].some((s) => s.groupId === g.id)) continue
       const m = STATUS_RE.exec(g.title ?? '')
       if (!m || owned[ownKey(m[1], g.color)] === undefined) continue
-      const { closed: gone, left } = await closeTabs(await api.tabs.query({ groupId: g.id }).catch(() => []))
+      const tabs = await api.tabs.query({ groupId: g.id }).catch(() => [])
+      // 不记名单的旧版留下的，编号对不上（升级时重启过浏览器）：不知道问没问过，当成都问过，留给用户
+      if (owned[ownKey(m[1], g.color)] < askedSince) {
+        for (const t of tabs) asked[t.id] ??= false
+        await saveAsked()
+      }
+      const { closed: gone, left } = await closeTabs(tabs)
       if (gone.length && !left.length) closed++
+      kept.push(...left)
     }
+    await markKept(kept)
     return closed
   })
 }
@@ -458,15 +588,22 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   await joinGroup(s, tab.id).catch(() => {})
 })
 
-// 清单模式：标签关了就从清单里划掉
+// 标签关了就从清单（清单模式）和问过的名单里划掉
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await load()
+  await dropAsked(tabId)
   for (const s of sessions.values()) {
     if (listed(s) && s.tabIds.includes(tabId)) {
       s.tabIds = s.tabIds.filter((id) => id !== tabId)
       serial(s, save).catch(() => {})
     }
   }
+})
+
+// 主页面换掉了：旧页面连同没保存的内容都已不在，之后照常关。页内跳转不触发这个事件
+chrome.debugger?.onEvent.addListener((source, method, params) => {
+  if (method !== 'Page.frameNavigated' || source?.tabId == null || source.sessionId || !params?.frame || params.frame.parentId != null) return
+  load().then(() => dropAsked(source.tabId)).catch(() => {})
 })
 
 // service worker 每次启动扫一遍孤儿组（扩展重新加载、浏览器重启、host 异常退出后遗留的组）

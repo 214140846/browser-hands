@@ -331,6 +331,7 @@ describe('标签管理', () => {
     expect(text(await call('tabs_context_mcp'))).not.toContain('tabs_create_mcp')
   })
   test('tabs_close_group：有标签没关掉 → 写明哪些关了、哪些还开着、怎样才能关掉', async () => {
+    S.pluginVersion = '0.2.9'
     S.replies.set('tabs_close_group', { closedTabIds: [11], openTabIds: [12, 13] })
     const t = text(await call('tabs_close_group'))
     expect(t).not.toMatch(/^Closed your tab group/)
@@ -338,8 +339,26 @@ describe('标签管理', () => {
     expect(t).toMatch(/Still open: 12, 13\b/)
     expect(t).toContain('Leave site?')
     expect(t).toContain('force: true')
-    expect(t).toContain('may be closed when your session ends')
+    expect(t).toContain('call tabs_close_mcp') // 关整组不会再关它们
+    expect(t).toContain('stay open after your session ends')
+    expect(t).not.toContain('chrome://extensions')
     expect(t).toContain('answer_dialog cannot')
+  })
+  test('没关掉的标签，旧版插件会在会话结束时关掉：不说会留着，提醒重新加载；0.2.9 起不提醒', async () => {
+    S.replies.set('tabs_close_group', { closedTabIds: [], openTabIds: [12] })
+    S.replies.set('tabs_close_mcp', new Error('tab_not_closed: Tab 12 did not close.'))
+    const all = async () => [text(await call('tabs_close_group')), text(await call('tabs_close_mcp', { tabId: 12 })), text(await call('browser_batch', { actions: [{ name: 'tabs_close_mcp', input: { tabId: 12 } }] }))]
+    for (const v of ['0.2.8', undefined]) {
+      S.pluginVersion = v
+      for (const t of await all()) {
+        expect(t).toContain('when your session ends, or if you call tabs_close_group, it closes tabs that are still open')
+        expect(t).toContain('chrome://extensions')
+        expect(t).not.toContain('stay open after your session ends')
+        expect(t).not.toContain('does not try these tabs again')
+      }
+    }
+    S.pluginVersion = '0.2.10'
+    for (const t of await all()) expect(t).not.toContain('chrome://extensions')
   })
   test('tabs_close_group：旧版插件报 unknown_method → 错误里提示重新加载扩展', async () => {
     S.replies.set('tabs_close_group', new Error('unknown_method: no handler registered for "tabs_close_group"'))
@@ -1124,11 +1143,11 @@ describe('插件版本过旧提醒（tabs_context_mcp）', () => {
     S.pluginVersion = '0.1.2'
     const t = text(await call('tabs_context_mcp', {}))
     expect(t).toContain('0.1.2')
-    expect(t).toContain('0.2.8')
+    expect(t).toContain('0.2.9')
     expect(t).toContain('chrome://extensions')
   })
   test('版本相等、更高、缺失：无提醒；其他工具旧版也不提醒', async () => {
-    for (const v of ['0.2.8', '0.10.0', '1.0.0', undefined]) {
+    for (const v of ['0.2.9', '0.10.0', '1.0.0', undefined]) {
       S.pluginVersion = v
       expect(text(await call('tabs_context_mcp', {}))).not.toContain('chrome://extensions')
     }

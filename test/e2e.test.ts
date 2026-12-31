@@ -268,3 +268,14 @@ test('页面有未保存内容、关不掉：如实说还开着，标签仍归�
   expect(await tabsIn(tabGroupId)).toEqual([])
   await U.close()
 }, 60000)
+
+test('会话结束时页面拒绝关闭：只问一次，标签留给用户，组标题换成 ❗', async () => {
+  ctx.on('dialog', () => {})
+  const V = await newClient('V')
+  const { tabGroupId, initialTabId: main } = parse(await V.callTool({ name: 'tabs_context_mcp', arguments: { new_window: true } }))
+  await V.callTool({ name: 'navigate', arguments: { tabId: main, url: `http://localhost:${site.port}/unsaved` } })
+  await V.callTool({ name: 'computer', arguments: { tabId: main, action: 'left_click', coordinate: [20, 20] } })
+  await V.close()
+  await until(async () => (await groupOf(tabGroupId))?.title?.startsWith('❗ '), 15000)
+  expect((await tabsIn(tabGroupId)).map((x) => x.id)).toEqual([main])
+}, 60000)

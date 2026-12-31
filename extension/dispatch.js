@@ -1,10 +1,10 @@
 // 方法分发中枢：把 MCP 发来的 (method, params, sessionId) 路由到各工具实现，
 // 并统一处理会话登记、标签准入、操作指示器、Stop 中止与「换站」守卫。
 import { redactUrl, redactTitle } from './redact.js'
-import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, reopen, setTask } from './sessions.js'
+import { beginCall, endCall, admit, resolveTabId, listTabs, joinGroup, closeSession, closeGroup, closeOwnTab, knownOpen, reopen, tellOpen, setTask } from './sessions.js'
 import { startGuard } from './guard.js'
 import { CURSOR_WAIT_MS, pointIndicator, trackCall, withIndicatorHidden } from './indicator.js'
-import { api, callLimitMs, createTab, getTab, limited, makeTrail } from './limits.js'
+import { api, callLimitMs, createTab, limited, makeTrail } from './limits.js'
 import { checkAbort, abortableSleep, stoppedError } from './abort.js'
 import { setDeadline, timeLeft } from './inject.js'
 import { navigate as navigateTab } from './navigate.js'
@@ -528,14 +528,8 @@ async function tabsCreate(_params, s) {
   return { tabId: tab.id, title: '', url: 'about:blank' }
 }
 
-async function tabsClose({ tabId }) {
-  try {
-    await api.tabs.remove(tabId)
-  } catch (e) {
-    if (e?.code !== 'browser_timeout') throw e
-    // 页面弹「离开此页？」时，关标签的请求一直不返回。标签还在就是没关掉
-    if (await getTab(tabId)) throw fail('tab_not_closed', `Tab ${tabId} is still open. The page is probably asking "Leave site?" because it has unsaved changes.`)
-  }
+async function tabsClose({ tabId }, s, _g, _signal, _sessionId, trail) {
+  if (!(await closeOwnTab(s, tabId, trail.knownOpen))) throw Object.assign(fail('tab_not_closed', `Tab ${tabId} did not close. The page is probably asking "Leave site?" because it has unsaved changes.`), { openTabIds: [tabId] })
   return { tabId }
 }
 
@@ -630,10 +624,13 @@ export async function handle(method, params, sessionId, expiresAt) {
   const ms = Math.min(callLimitMs(method, params), typeof expiresAt === 'number' ? Math.max(1, expiresAt - Date.now()) : Infinity)
   const trail = makeTrail()
   trail.until = Date.now() + ms
+  trail.knownOpen = knownOpen() // 收到调用这一刻 agent 知道哪些没关掉：排队期间才拒绝的不算
   const entry = { sessionId, trail }
   running.add(entry)
   const job = dispatch(method, params, sessionId, trail).finally(() => running.delete(entry))
   if (!Number.isFinite(ms)) return job
+  // 「没关掉」胜出、真的回给 agent 了，才算它知道；超时、被停止或连接断开时它不知道，重试不能算「知道了还要关」
+  const told = (r) => r?.openTabIds && !trail.over && tellOpen(r.openTabIds)
   job.catch(() => {}) // 超时之后它才失败时，不留未处理的拒绝
   let timer
   const late = new Promise((_, reject) => {
@@ -645,7 +642,9 @@ export async function handle(method, params, sessionId, expiresAt) {
       reject(fail('call_timeout', `${what} did not finish within ${ms} ms${state} ${trail.text()}`.trim()))
     }, ms)
   })
-  return Promise.race([job, late]).finally(() => clearTimeout(timer))
+  return Promise.race([job, late])
+    .then((r) => (told(r), r), (e) => { told(e); throw e })
+    .finally(() => clearTimeout(timer))
 }
 
 async function dispatch(method, params, sessionId, trail) {
